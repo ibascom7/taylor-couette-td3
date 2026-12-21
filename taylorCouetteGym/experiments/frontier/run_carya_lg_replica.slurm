@@ -30,7 +30,7 @@
 #SBATCH -n 1
 #SBATCH -c 11
 #SBATCH --mem=24G
-#SBATCH -t 160:0:0
+#SBATCH -t 48:0:0
 #SBATCH --mail-type=ALL
 #SBATCH --mail-user=bascomisaiah@gmail.com
 
@@ -43,6 +43,17 @@ PYTHON=/project/mwang/ibascom/envs/tc/bin/python
 
 cd "$SLURM_SUBMIT_DIR"
 mkdir -p experiments/frontier/logs
+
+# AUTO-CONTINUE: queue a follow-up copy of this job that starts ONLY if this one
+# is cut off by the walltime (or fails), and continues where it stopped. If this
+# job finishes normally the follow-up is cancelled by Slurm. At most 12 links of 48 h, so
+# a real error cannot resubmit forever. To stop the chain: scancel the follow-up.
+CHAIN=${CHAIN:-0}
+if [ "$CHAIN" -lt 12 ]; then
+    sbatch --dependency=afternotok:"$SLURM_JOB_ID" --kill-on-invalid-dep=yes \
+           --export=ALL,CHAIN=$((CHAIN + 1)) experiments/frontier/run_carya_lg_replica.slurm \
+        && echo "queued follow-up link $((CHAIN + 1)) (runs only if this job is cut off)"
+fi
 export OMP_NUM_THREADS=1
 export PYTHONUNBUFFERED=1
 WORK_ROOT=experiments/frontier/_work_lg

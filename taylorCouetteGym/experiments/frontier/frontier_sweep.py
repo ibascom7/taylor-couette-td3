@@ -98,7 +98,7 @@ REACTORS = {
         rep_points=[(300, 0.0), (300, 0.5)], n_rep=3, rest=[300, 500, 1000]),
     "tall": dict(
         label="Tall reactor", case="side_outlet_case_sc1075_graded", mesh_from="full_tc_grad_case",
-        cfg=dict(episode=390.0, warm=130.0, window=130.0, write=65.0),
+        cfg=dict(episode=390.0, warm=130.0, window=130.0, write=10.0),
         const=[200, 300, 333, 500, 700],
         pulsed=[(200, 0.5), (300, 0.25), (300, 0.5), (300, 1.0), (500, 0.5)],
         rep_points=[(300, 0.0), (300, 0.5)], n_rep=1, rest=[]),

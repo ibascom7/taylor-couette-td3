@@ -19,16 +19,21 @@ sbatch experiments/frontier/run_carya_frontier_short.slurm   # Campaign 1, ~20 h
 sbatch experiments/frontier/run_carya_finite_rate.slurm      # Campaign 3, ~8 h
 sbatch experiments/frontier/run_carya_frontier_tall.slurm    # Campaign 2, days
 sbatch experiments/frontier/run_carya_lg_replica.slurm       # Campaign 4, about a week
-sbatch experiments/frontier/run_carya_lg_method.slurm        # Campaign 5, 3-5 days
+sbatch experiments/frontier/run_carya_lg_method.slurm        # Campaign 5, 3-4 days
 ```
 
 After Campaign 5 finishes, `results/lg_method/CONFIRM.txt` gives `--extra` flags
-(for example `--extra bo_opt:3.20:0.60`). Add them to the python line of
+(for example `--extra procedure_winner:3.20:0.60`). Add them to the python line of
 `run_carya_lg_replica.slurm` and submit it again: finished Campaign 4 runs are
 skipped and only the search winner is run on the tall reactor.
 
-Campaigns 2, 4 and possibly 5 outlive one walltime: when a job ends without printing
-"all runs done", submit the same file again; it continues where it stopped.
+Campaigns 2, 4 and 5 run as a chain of 48-hour jobs. Each job queues a follow-up
+copy of itself that starts only if the job is cut off, and continues from where
+it stopped (up to 12 links). Runs save every 10 s of reactor time, so a cut-off
+loses little. Campaign 5 lists its unfinished runs in
+`results/lg_method/pending.json` and finishes them first in the next link.
+Nothing to do by hand; `squeue -u $USER` shows the waiting follow-up, and
+`scancel` on it stops the chain.
 
 Check progress or make the figures at any time (partial results are fine):
 
@@ -49,7 +54,7 @@ When a campaign finishes, commit `experiments/frontier/results/<name>/` on Carya
 | 2 | Tall-reactor frontier, same protocol scaled to the 130 s residence time (12 runs) | `frontier_sweep.py --reactor tall` | `run_carya_frontier_tall.slurm` | 13 cores, several days, resubmit to resume | built, see smoke log |
 | 3 | Finite-rate wall reaction: where does the pulsing gain fade? (16 runs) | `finite_rate.py` | `run_carya_finite_rate.slurm` | 17 cores, ~8 h | built, see smoke log |
 | 4 | Lopez-Guajardo conditions (Sc 1e4, 320 s from rest, mean 500, axis-side outlet vs our side outlet): validate against their published values, then apply our schedule (10 runs) | `lg_replica.py` | `run_carya_lg_replica.slurm` | 11 cores, about a week, resubmit to resume | built, see smoke log |
-| 5 | Box 1 method under Lopez-Guajardo conditions: stop scan + kick + Bayesian optimization at mean 500 on the short axis-outlet model (~107 runs), winner confirmed on the tall reactor through Campaign 4 | `lg_method.py` | `run_carya_lg_method.slurm` | 46 cores, 3-5 days | built, see smoke log |
+| 5 | Box 1 procedure tested on the shortened LG replica: Part A runs the procedure as written (~45 runs), Part B is an unrestricted search that serves as the answer key (~73 runs); winner confirmed at full height through Campaign 4 | `lg_method.py` | `run_carya_lg_method.slurm` | 46 cores, 3-4 days | built, see smoke log |
 | - | Cell count as a screening signal, retrospective test on the 42 mechanism runs (no simulation) | `screening_retro.py` | none, runs in seconds | | done 2026-12-21 |
 
 Smoke logs are in `logs/smoke_*.log`. The campaign scripts take `--list`, `--smoke`,
@@ -141,26 +146,29 @@ over the same early window gives 0.54, -0.03 and 0.60. Keeping only schedules th
 added cells early never discarded the best schedule. Campaign 1 repeats the test
 across mean speeds.
 
-## Campaign 5 (the method under Lopez-Guajardo conditions)
+## Campaign 5 (the Box 1 procedure under Lopez-Guajardo conditions)
 
-Purpose: (1) see where our short-stop schedule, found on the simplified model,
-sits relative to the optimum under their conditions; (2) test whether the method
-finds a schedule that beats their proposed best (20 % duty, 30 s period).
+The procedure was prototyped on the side-outlet model. This is its test in a second
+context. Everything runs on the SHORTENED LG replica (axis-side outlet, Sc 1e4,
+mean 500 rpm, peak capped at 2500 rpm); the winner is confirmed at full height
+through Campaign 4.
 
-- Objective: conversion at a fixed mean of 500 rpm, peak capped at 2500 rpm
-  (their criterion and their largest peak). Power is logged for every run.
-- Search box: burst 1-8 s, stop 0-26 s. Constant rotation, their optimum, their
-  worst region and our 4.5 s / 0.5 s schedule are all inside it and are evaluated
-  first, together with the stop-length scan (Box 1 step 4a) and a kick run (4b).
-- Search model: short reactor, axis-side outlet, Sc 1e4, warmed at constant 500,
-  130 s per run, last residence time scored (Box 1 step 6).
-- Confirmation: the winner, their optimum, their worst case, our schedule and
-  constant rotation all run on the tall reactor for 320 s from rest (Campaign 4).
-- Known weak point: their optimum has a 30 s period, longer than the short
-  reactor's 26 s residence time, so the short model may misrank it. The
-  tall-reactor runs decide.
-- `method_report.json` states: the optimum, its margin over each reference
-  schedule, whether it beats their optimum by more than three noise standard
-  deviations, whether our schedule is within noise of the optimum, how many runs
-  the search needed, and whether the optimum's stop length fell inside the step-4
-  bounds.
+- **Part A, the procedure exactly as Box 1 states it** (about 45 runs): baseline
+  three times, a kick, the stop scan, a search box set from the kick and the scan,
+  8 space-filling + up to 20 Bayesian-optimization runs, replicates of the top three.
+  It can stop early: if a restart adds no Taylor cells, or no stop length beats
+  constant rotation by three noise standard deviations, it reports "keep constant".
+- **Part B, the audit** (about 73 runs): an unrestricted search over burst 1-8 s and
+  stop 0.1-26 s that ignores the mechanism, plus LG's optimum, LG's worst region
+  and our 4.5 s / 0.5 s schedule. Its best is the answer key for Part A.
+- **Cell-count screen**: logged on every run, not enforced. The report says how
+  many runs it would have abandoned and whether any was a good schedule.
+- `method_report.json` answers: did the procedure find the audit's optimum; how
+  many runs each needed; does the winner beat LG's optimum; where does our old
+  schedule sit; was the audit's best inside the procedure's box.
+- Transfer to full height: the winner, LG's optimum, LG's worst, our two
+  schedules and constant rotation are scored on both the shortened and the full
+  LG replica, which gives a ranking check across six schedules.
+- Known weak point: LG's optimum has a 30 s period, longer than the shortened
+  reactor's 26 s residence time, so the shortened model may misjudge it; the
+  full-height runs decide.

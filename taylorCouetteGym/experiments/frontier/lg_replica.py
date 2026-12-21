@@ -76,7 +76,7 @@ RPM = M.RPM
 
 RESULTS_ROOT = os.path.join(HERE, "results")
 D_LG = 1e-9
-CFG = dict(episode=320.0, warm=0.0, window=130.0, write=40.0)
+CFG = dict(episode=320.0, warm=0.0, window=130.0, write=10.0)
 
 # geometry (m)
 RI, RO = 0.0254, 0.03175
@@ -259,6 +259,40 @@ def windows(run, cfg, case):
     return out
 
 
+def short_vs_full(rows, results_dir):
+    """Does the shortened LG replica (Campaign 5, lg_method.py) rank schedules the
+    way the full-height replica does? Matches axis-outlet, mean-500 schedules by
+    burst and stop length."""
+    p = os.path.join(os.path.dirname(os.path.abspath(results_dir)), "lg_method", "evaluations.csv")
+    if not os.path.isfile(p):
+        return None
+    short = {}
+    for r in csv.DictReader(open(p)):
+        try:
+            if r["ok"] == "True" and r["stage"] != "rep":
+                key = (round(float(r["t_plus"]), 2) if float(r["t_minus"]) > 0 else 0.0, round(float(r["t_minus"]), 2))
+                short.setdefault(key, []).append(float(r["x_budget"]))
+        except (KeyError, ValueError):
+            continue
+    pairs = []
+    for r in rows:
+        if r["geom"] != "ax" or r["mean"] != 500 or "xbud_last130" not in r:
+            continue
+        key = (round(r["run_s"], 2) if r["stop"] > 0 else 0.0, round(r["stop"], 2))
+        if key in short:
+            pairs.append(dict(label=r["label"], x_short=float(np.mean(short[key])), x_full=r["xbud_last130"]))
+    if len(pairs) < 3:
+        return dict(n=len(pairs), pairs=pairs)
+    rho = FS._spearman(np.array([q["x_short"] for q in pairs]), np.array([q["x_full"] for q in pairs]))
+    best_s = max(pairs, key=lambda q: q["x_short"])["label"]
+    best_f = max(pairs, key=lambda q: q["x_full"])["label"]
+    print(f"\nshortened vs full LG replica, {len(pairs)} schedules: rank correlation {rho:.2f}; "
+          f"best on shortened = {best_s}, best at full height = {best_f}")
+    for q in sorted(pairs, key=lambda q: -q["x_full"]):
+        print(f"  {q['label']:22s} shortened {q['x_short']:.4f}   full {q['x_full']:.4f}")
+    return dict(n=len(pairs), spearman=rho, best_short=best_s, best_full=best_f, same_best=best_s == best_f, pairs=pairs)
+
+
 def analyze(results_dir, cfg, smoke=False):
     rows = []
     for run in all_runs(smoke):
@@ -307,6 +341,7 @@ def analyze(results_dir, cfg, smoke=False):
         rep["geometries"][g] = e
         print(f"\n[{g}] ranking at mean 500 (outlet, last 130 s): " + " > ".join(e["xout_last130"]["ranking"]) +
               f"   | reproduces LG ranking: {e['reproduces_lg_ranking']}")
+    rep["short_vs_full"] = short_vs_full(rows, results_dir)
     json.dump(rep, open(os.path.join(results_dir, "lg_report.json"), "w"), indent=2, default=float)
 
     fig, ax = plt.subplots(1, 3, figsize=(14, 4))

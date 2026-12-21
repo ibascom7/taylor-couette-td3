@@ -1,52 +1,53 @@
 #!/usr/bin/env python3
-"""CAMPAIGN 5 -- the Box 1 method applied under Lopez-Guajardo conditions.
+"""CAMPAIGN 5 -- the Box 1 procedure tested under Lopez-Guajardo conditions.
 
-Two questions:
-  (1) Our short-stop schedule came from a simplified model (short reactor,
-      side-outlet slit, Sc 1075, mean 300). Under THEIR conditions (axis-side
-      outlet, Sc 1e4, mean 500), where does it land relative to the optimum?
-  (2) Does the method find a schedule that beats their proposed best
-      (20 % duty, 30 s period)?
+The procedure was developed on our side-outlet model. This campaign applies it
+in a second context, the Lopez-Guajardo (LG) replica: axis-side outlet,
+D = 1e-9 (Sc ~ 1e4), mean speed 500 rpm, peak speed capped at their 2500 rpm.
+Objective, as in their paper: the highest conversion at that fixed mean speed.
 
-THE METHOD, STEP BY STEP (numbers refer to Box 1 of the paper draft)
-  1  objective   their criterion: highest conversion at a fixed MEAN speed of
-                 500 rpm, peak speed capped at 2500 rpm (their own maximum).
-                 Motor power is logged for every run, so the conversion-vs-power
-                 picture comes for free.
-  2  baseline    constant 500 rpm.
-  3  family      square wave, full stops, burst T+ and stop T-.
-  4a stop scan   4.5 s bursts with stops 0.2 ... 2.0 s (0.5 to 5 viscous times
-                 d^2 / pi^2 nu = 0.38 s).
-  4b kick        steady 500, one 0.5 s stop, steady again: how fast do the extra
-                 Taylor cells merge back?
-  5  BO          Gaussian process (Matern 5/2) + expected improvement over
-                 T+ in [1, 8] s, T- in [0, 26] s, peak <= 2500 rpm. The box
-                 contains constant rotation, their optimum (6 s on, 24 s off),
-                 their worst region (4 s on, 1 s off) and our schedule
-                 (4.5 s on, 0.5 s off); all four are evaluated as anchors.
-                 Asynchronous: a new point is proposed whenever a worker frees.
-  6  cheap model the search runs on the SHORT reactor (26 s residence time)
-                 with the axis-side outlet, warmed at constant 500, 130 s per
-                 run, scored over the last residence time. The winner is then
-                 confirmed on the tall reactor with lg_replica.py --extra.
+Everything here runs on the SHORTENED LG replica (38.1 mm, 26 s residence time;
+warmed at constant 500 rpm, 130 s per run, last residence time scored), which
+is the "cheap model" of Box 1. The winner is confirmed on the full-height LG
+replica by lg_replica.py --extra (see CONFIRM.txt).
 
-CAVEAT built into step 6: schedules with a period longer than the short
-reactor's 26 s residence time (their optimum has a 30 s period) are not in the
-regime the short model was validated for. The tall-reactor confirmation, which
-runs their optimum directly, is what settles the comparison.
+PART A -- the procedure, exactly as Box 1 states it (about 45 runs)
+  A1 baseline   constant 500 rpm three times (0, +0.5, -0.5 rpm)
+                -> X0, noise sigma, steady cell count
+  A2 kick       steady, one full stop of 1.5 t_nu, steady (t_nu = d^2/pi^2 nu
+                = 0.38 s) -> does a restart add cells; merge-back time t_m.
+                No cells added: repeat with 3 t_nu; still none: STOP, keep
+                constant rotation.
+  A3 stop scan  stops 0.5, 1, 1.5, 2, 3, 5 t_nu with bursts of t_m / 3
+                -> best stop s*. Nothing beats X0 by 3 sigma: STOP.
+  A4 box        stop in [s*/2, 2 s*], burst in [t_m/10, t_m/2], peak <= cap
+  A5 search     8 space-filling points, then Bayesian optimization (expected
+                improvement), until max EI < sigma or 20 guided runs
+  A6 replicate  top three, twice each -> the procedure's winner
 
-OUTPUTS (results/lg_method/)
-  evaluations.csv        every finished run (append-only; --resume continues)
-  method_report.json     optimum, reference schedules, runs-to-optimum, kick
-  method_surface.png     GP mean over (T+, T-) with all samples
-  method_summary.png     stop scan, convergence, conversion vs power
-  CONFIRM.txt            the exact command for the tall-reactor confirmation
+PART B -- the audit: an unrestricted search that ignores the mechanism
+  Reference schedules (LG optimum 6 s on / 24 s off, LG worst region 4 / 1, our
+  4.5 / 0.5), 30 space-filling points and 40 Bayesian-optimization points over
+  burst 1-8 s, stop 0.1-26 s. Its best is the answer key Part A is marked
+  against.
+
+Cell-count screen (Box 1 step 5): every run records its Taylor-cell count in
+cycles 2-3. The screen is LOGGED, NOT ENFORCED (no run is killed early); the
+report says how many runs it would have abandoned and whether any of them was
+a good schedule.
+
+REPORT (method_report.json, printed)
+  procedure winner vs audit best     did Box 1 find the optimum?
+  runs used by A vs runs B needed    did the mechanism save runs?
+  winner and audit best vs LG optimum, vs our 4.5 / 0.5 schedule
+  is the audit best inside the A4 box?   screen: abandoned / wrongly abandoned
 
 USAGE (from taylorCouetteGym/, OpenFOAM on PATH)
     python3 experiments/frontier/lg_method.py --smoke
-    python3 experiments/frontier/lg_method.py --resume --workers 44
+    python3 experiments/frontier/lg_method.py --workers 44
     python3 experiments/frontier/lg_method.py --analyze-only
 Carya: sbatch experiments/frontier/run_carya_lg_method.slurm
+Restart-safe: evaluations.csv is reloaded and every stage skips what is done.
 """
 
 import argparse
@@ -59,6 +60,7 @@ import shutil
 import sys
 import threading
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 
 import numpy as np
@@ -71,42 +73,70 @@ _spec = importlib.util.spec_from_file_location("lg_replica", os.path.join(HERE, 
 LG = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(LG)
 M, F, FS = LG.M, LG.F, LG.FS
-RPM = M.RPM
 
 RESULTS_ROOT = os.path.join(HERE, "results")
 MEAN = 500.0
 PEAK_CAP = 2500.0
 T_VISC = M.GAP ** 2 / (math.pi ** 2 * M.NU0)        # 0.38 s
-BOX = dict(tp=(1.0, 8.0), tm_max=26.0)
-MIN_STOP = 0.1                                       # below this a "stop" is just the two ramps
-REFS = {"constant": (4.5, 0.0), "lg_opt_D20_T30": (6.0, 24.0), "lg_min_D80_T5": (4.0, 1.0),
-        "ours_4p5_0p5": (4.5, 0.5)}
-SCAN_STOPS = [0.2, 0.35, 0.5, 0.75, 1.0, 1.5, 2.0]
-KICK_STOP = 0.5
-BUDGET = dict(n_init=40, n_bo=60, n_rep=2, top_k=3)
-SMOKE_BOX = dict(tp=(0.5, 1.5), tm_max=2.0)
-SMOKE_BUDGET = dict(n_init=4, n_bo=2, n_rep=0, top_k=1)
-EVAL_COLS = ["ep", "kind", "name", "t_plus", "t_minus", "peak_rpm", "period", "duty", "x_budget", "x_out",
-             "p_motor", "r", "cells", "drift", "ok", "wall_h", "tag"]
+MIN_STOP = 0.1                                       # below this a "stop" is only the two ramps
+JITTER = [0.5, -0.5, 1.0]
+
+P = dict(                                            # the procedure's numbers (Box 1)
+    n_base=3, kick_stops=[1.5, 3.0], scan=[0.5, 1.0, 1.5, 2.0, 3.0, 5.0],
+    a_init=8, a_bo=20, n_rep=2, top_k=3,
+    b_tp=(1.0, 8.0), b_tm=(MIN_STOP, 26.0), b_init=30, b_bo=40,
+    refs={"lg_opt_D20_T30": (6.0, 24.0), "lg_min_D80_T5": (4.0, 1.0), "ours_4p5_0p5": (4.5, 0.5)},
+    enforce_decisions=True)
+SMOKE_P = dict(
+    n_base=2, kick_stops=[1.5], scan=[1.0, 2.0], a_init=3, a_bo=2, n_rep=0, top_k=1,
+    b_tp=(0.5, 1.5), b_tm=(MIN_STOP, 2.0), b_init=3, b_bo=2, refs={"ours_4p5_0p5": (1.0, 0.4)},
+    enforce_decisions=False)
+EVAL_COLS = ["ep", "part", "stage", "name", "t_plus", "t_minus", "jitter", "peak_rpm", "period", "duty",
+             "x_budget", "x_out", "p_motor", "r", "cells", "cells_early", "t_early", "drift", "ok", "wall_h", "tag"]
 
 
 # --------------------------------------------------------------------------- #
-# Search space: u0 linear in T+, u1 = sqrt(T- / tm_max) (resolves short stops)
+# Search boxes and the Gaussian process
 # --------------------------------------------------------------------------- #
-def to_unit(tp, tm):
-    lo, hi = BOX["tp"]
-    return np.array([(tp - lo) / (hi - lo), math.sqrt(max(tm, 0.0) / BOX["tm_max"])])
-
-
-def from_unit(u):
-    lo, hi = BOX["tp"]
-    tp = lo + float(u[0]) * (hi - lo)
-    tm = BOX["tm_max"] * float(u[1]) ** 2
-    return tp, (0.0 if tm < MIN_STOP else tm)
-
-
 def feasible(tp, tm):
-    return MEAN * (tp + tm) / tp <= PEAK_CAP + 1e-9
+    return tp > 0 and MEAN * (tp + tm) / tp <= PEAK_CAP + 1e-9
+
+
+class Box:
+    """Unit-square coordinates: linear in burst, sqrt in stop (resolves short stops)."""
+
+    def __init__(self, tp, tm):
+        self.tp, self.tm = (float(tp[0]), float(tp[1])), (float(tm[0]), float(tm[1]))
+
+    def to_unit(self, tp, tm):
+        a, b = math.sqrt(self.tm[0]), math.sqrt(self.tm[1])
+        return np.array([(tp - self.tp[0]) / max(self.tp[1] - self.tp[0], 1e-9),
+                         (math.sqrt(max(tm, 0.0)) - a) / max(b - a, 1e-9)])
+
+    def from_unit(self, u):
+        a, b = math.sqrt(self.tm[0]), math.sqrt(self.tm[1])
+        return (self.tp[0] + float(u[0]) * (self.tp[1] - self.tp[0]), (a + float(u[1]) * (b - a)) ** 2)
+
+    def contains(self, tp, tm):
+        return self.tp[0] - 1e-9 <= tp <= self.tp[1] + 1e-9 and self.tm[0] - 1e-9 <= tm <= self.tm[1] + 1e-9
+
+    def candidates(self, rng, n_random=5000, n_grid=51):
+        g = np.linspace(0.0, 1.0, n_grid)
+        c = np.vstack([np.array([[a, b] for a in g for b in g]), rng.random((n_random, 2))])
+        return c[np.array([feasible(*self.from_unit(u)) for u in c])]
+
+    def space_filling(self, n, rng, avoid=()):
+        pts, k = [], 0
+        while len(pts) < n and k < 200000:
+            k += 1
+            tp, tm = self.from_unit(rng.random(2))
+            tp, tm = round(tp, 2), round(tm, 2)
+            u = self.to_unit(tp, tm)
+            sep = 0.6 / math.sqrt(max(n, 1)) * (1.0 if k < 100000 else 0.3)
+            if feasible(tp, tm) and tm >= MIN_STOP and all(
+                    np.linalg.norm(u - self.to_unit(*q)) > sep for q in list(avoid) + pts):
+                pts.append((tp, tm))
+        return pts
 
 
 def _matern52(A, B, ls):
@@ -158,50 +188,78 @@ class GP:
         v = np.linalg.solve(self.L, ks.T)
         return ks @ self.alpha * self.ys + self.ym, np.sqrt(np.clip(1.0 - (v * v).sum(0), 1e-12, None)) * self.ys
 
-    def noise_sigma(self):
-        return math.sqrt(self.noise) * self.ys
 
-
-def candidates(rng, n_random=6000, n_grid=61):
-    g = np.linspace(0.0, 1.0, n_grid)
-    c = np.vstack([np.array([[a, b] for a in g for b in g]), rng.random((n_random, 2))])
-    # T- = 0 is constant rotation whatever T+ is: it is evaluated once as an anchor, not searched
-    keep = [feasible(*from_unit(u)) and from_unit(u)[1] >= MIN_STOP for u in c]
-    return c[np.array(keep)]
-
-
-def propose(done_X, done_y, pending_X, rng, min_dist=0.02):
-    """Expected improvement with pending points fantasized at the posterior mean."""
+def propose(box, done_X, done_y, pending_X, rng, min_dist=0.02):
+    """Next point by expected improvement (pending points fantasized at the
+    posterior mean). Returns (unit point, max EI) or (None, 0)."""
     gp = GP().fit(done_X, done_y)
     X_f = np.array(done_X)
     if len(pending_X):
         mu_p, _ = gp.predict(pending_X)
         X_f = np.vstack([done_X, pending_X])
         gp.fit(X_f, np.concatenate([done_y, mu_p]), refit=False)
-    cand = candidates(rng)
+    cand = box.candidates(rng)
     d = np.sqrt(((cand[:, None, :] - X_f[None, :, :]) ** 2).sum(-1)).min(1)
     cand = cand[d > min_dist]
+    if not len(cand):
+        return None, 0.0
     mu, sd = gp.predict(cand)
-    z = (mu - float(np.max(done_y))) / sd
-    ei = (mu - np.max(done_y)) * 0.5 * (1 + _erf(z / math.sqrt(2))) + sd * np.exp(-0.5 * z * z) / math.sqrt(2 * math.pi)
-    return cand[int(np.argmax(ei))]
-
-
-def initial_design(n_init, rng):
-    """Reference schedules + the step-4a stop scan, then space-filling points."""
-    pts = [("ref", name, tp, tm) for name, (tp, tm) in REFS.items()]
-    pts += [("scan", f"scan_{s:g}", 4.5, s) for s in SCAN_STOPS if not any(abs(s - p[3]) < 1e-9 and p[2] == 4.5 for p in pts)]
-    pts = [p for p in pts if BOX["tp"][0] <= p[2] <= BOX["tp"][1] and p[3] <= BOX["tm_max"] and feasible(p[2], p[3])]
-    k = 0
-    while len(pts) < n_init and k < 100000:
-        k += 1
-        tp, tm = from_unit(rng.random(2))
-        if tm >= MIN_STOP and feasible(tp, tm) and all(np.linalg.norm(to_unit(tp, tm) - to_unit(p[2], p[3])) > 0.08 for p in pts):
-            pts.append(("init", "", round(tp, 2), round(tm, 2)))
-    return pts[:max(n_init, 1)] if len(pts) > n_init else pts
+    best = float(np.max(done_y))
+    z = (mu - best) / sd
+    ei = (mu - best) * 0.5 * (1 + _erf(z / math.sqrt(2))) + sd * np.exp(-0.5 * z * z) / math.sqrt(2 * math.pi)
+    i = int(np.argmax(ei))
+    return cand[i], float(ei[i])
 
 
 # --------------------------------------------------------------------------- #
+# Runs
+# --------------------------------------------------------------------------- #
+class Ctx:
+    def __init__(self, cfg, tpls, results_dir, work_root, prm, seed):
+        self.cfg, self.tpls, self.results_dir, self.work_root, self.prm = cfg, tpls, results_dir, work_root, prm
+        self.lock = threading.Lock()
+        self.rows = load_evals(results_dir)
+        self.seed = seed
+        # runs that were in flight when a previous job was cut off
+        self.pending_file = os.path.join(results_dir, "pending.json")
+        self.pending = {}
+        if os.path.isfile(self.pending_file):
+            done = {r["ep"] for r in self.rows}
+            self.pending = {int(k): v for k, v in json.load(open(self.pending_file)).items() if int(k) not in done}
+        self.next_ep = max([r["ep"] for r in self.rows] + list(self.pending), default=-1) + 1
+
+    def set_pending(self, ep, entry):
+        with self.lock:
+            if entry is None:
+                self.pending.pop(ep, None)
+            else:
+                self.pending[ep] = entry
+            tmp = self.pending_file + ".tmp"
+            json.dump(self.pending, open(tmp, "w"))
+            os.replace(tmp, self.pending_file)
+
+    def take_ep(self):
+        with self.lock:
+            ep = self.next_ep
+            self.next_ep += 1
+            return ep
+
+    def find(self, part, stage, tp, tm, jitter=0.0):
+        for r in list(self.rows):
+            if (r["part"] == part and r["stage"] == stage and abs(r["t_plus"] - tp) < 1e-6
+                    and abs(r["t_minus"] - tm) < 1e-6 and abs(r["jitter"] - jitter) < 1e-6):
+                return r
+        return None
+
+    def good(self, part, stages):
+        return [r for r in list(self.rows) if r["part"] == part and r["stage"] in stages
+                and r["ok"] and np.isfinite(r["x_budget"])]
+
+
+def kick_tag(mult):
+    return f"kick_{mult:g}tnu".replace(".", "p")
+
+
 def make_run(ep, tp, tm, jitter=0.0):
     mean = MEAN + jitter
     const = tm < MIN_STOP
@@ -211,272 +269,444 @@ def make_run(ep, tp, tm, jitter=0.0):
                 period=float(T), tag=f"ep{ep:04d}", kind="wave")
 
 
-def kick_run(cfg):
-    T = cfg["run_s"] + KICK_STOP
+def kick_run(cfg, stop, tag):
+    T = cfg["run_s"] + stop
     return dict(exp="bo", nu_tag="nu1", nu_f=1.0, stop=0.0, w_lo=0.0, w_hi=MEAN, mean=MEAN, rep=0,
-                run_s=cfg["run_s"], period=T, tag="kick", kind="kick", kick_stop=KICK_STOP,
+                run_s=cfg["run_s"], period=T, tag=tag, kind="kick", kick_stop=stop,
                 pulse_w_hi=MEAN * T / cfg["run_s"])
 
 
 def load_evals(results_dir):
     p = os.path.join(results_dir, "evaluations.csv")
-    if not os.path.isfile(p):
-        return []
     rows = []
-    for r in csv.DictReader(open(p)):
-        for k in r:
-            if k not in ("kind", "name", "tag", "ok"):
-                try:
-                    r[k] = float(r[k])
-                except ValueError:
-                    r[k] = float("nan")
-        r["ok"] = r["ok"] == "True"
-        r["ep"] = int(r["ep"])
-        rows.append(r)
+    if os.path.isfile(p):
+        for r in csv.DictReader(open(p)):
+            for k in r:
+                if k not in ("part", "stage", "name", "tag", "ok"):
+                    try:
+                        r[k] = float(r[k])
+                    except ValueError:
+                        r[k] = float("nan")
+            r["ok"] = r["ok"] == "True"
+            r["ep"] = int(r["ep"])
+            rows.append(r)
     return rows
 
 
-def append_eval(results_dir, row, lock):
-    p = os.path.join(results_dir, "evaluations.csv")
-    with lock:
+def evaluate(ctx, part, stage, name, tp, tm, jitter=0.0, ep=None):
+    """One run. ep given = a run that was in flight when the last job was cut
+    off: continue it from its last saved time instead of starting again."""
+    resumed = ep is not None
+    if not resumed:
+        ep = ctx.take_ep()
+    run = make_run(ep, tp, tm, jitter)
+    final = os.path.join(ctx.results_dir, "runs", run["tag"])
+    if not resumed:
+        shutil.rmtree(final, ignore_errors=True)
+        shutil.rmtree(os.path.join(ctx.work_root, "runs", run["tag"]), ignore_errors=True)
+        ctx.set_pending(ep, dict(part=part, stage=stage, name=name, t_plus=tp, t_minus=tm, jitter=jitter))
+    res = M.run_episode(run, ctx.cfg, ctx.tpls, ctx.results_dir, ctx.work_root, resumed)
+    if resumed and not res["ok"]:
+        # the cut-off can land mid-save and leave a broken restart point: start this run again
+        print(f"  [{part}] ep{ep:04d} could not be continued; starting it again", flush=True)
+        shutil.rmtree(final, ignore_errors=True)
+        shutil.rmtree(os.path.join(ctx.work_root, "runs", run["tag"]), ignore_errors=True)
+        res = M.run_episode(run, ctx.cfg, ctx.tpls, ctx.results_dir, ctx.work_root, False)
+    ce, te = FS.early_cells(run, ctx.cfg, final)
+    row = dict(ep=ep, part=part, stage=stage, name=name, t_plus=tp, t_minus=tm, jitter=jitter,
+               peak_rpm=run["w_hi"], period=run["period"], duty=1.0 if run["stop"] == 0 else tp / (tp + tm),
+               x_budget=res["x_budget"], x_out=res["x_out"], p_motor=res["p_motor"], r=res["r"],
+               cells=res["nvort_burst"], cells_early=ce, t_early=te, drift=res["drift"], ok=bool(res["ok"]),
+               wall_h=res.get("wall_h", float("nan")), tag=run["tag"])
+    with ctx.lock:
+        p = os.path.join(ctx.results_dir, "evaluations.csv")
         new = not os.path.isfile(p)
         with open(p, "a", newline="") as fh:
             w = csv.DictWriter(fh, fieldnames=EVAL_COLS, extrasaction="ignore")
             if new:
                 w.writeheader()
             w.writerow(row)
-
-
-def evaluate(ep, kind, name, tp, tm, jitter, cfg, tpls, results_dir, work_root, lock):
-    run = make_run(ep, tp, tm, jitter)
-    # an ep number can be left over from a job that died mid-run with a DIFFERENT point: start clean
-    shutil.rmtree(os.path.join(results_dir, "runs", run["tag"]), ignore_errors=True)
-    res = M.run_episode(run, cfg, tpls, results_dir, work_root, False)
-    row = dict(ep=ep, kind=kind, name=name, t_plus=tp, t_minus=tm, peak_rpm=run["w_hi"], period=run["period"],
-               duty=1.0 if run["stop"] == 0 else tp / (tp + tm), x_budget=res["x_budget"], x_out=res["x_out"],
-               p_motor=res["p_motor"], r=res["r"], cells=res["nvort_burst"], drift=res["drift"],
-               ok=bool(res["ok"]), wall_h=res.get("wall_h", float("nan")), tag=run["tag"])
-    append_eval(results_dir, row, lock)
-    if os.path.abspath(work_root) != os.path.abspath(results_dir):
-        shutil.rmtree(os.path.join(work_root, "runs", run["tag"]), ignore_errors=True)
+        ctx.rows.append(row)
+    ctx.set_pending(ep, None)
+    if os.path.abspath(ctx.work_root) != os.path.abspath(ctx.results_dir):
+        shutil.rmtree(os.path.join(ctx.work_root, "runs", run["tag"]), ignore_errors=True)
+    print(f"  [{part} {stage:5s}] ep{ep:04d} T+ {tp:5.2f} T- {tm:5.2f} peak {run['w_hi']:6.0f}  "
+          f"X {row['x_budget']:.4f}  P {row['p_motor']:.2f} W  cells {row['cells']:.0f}  ok={row['ok']}", flush=True)
     return row
 
 
-def search(args, cfg, budget, results_dir, work_root, tpls):
-    rng = np.random.default_rng(args.seed)
-    lock = threading.Lock()
-    rows = load_evals(results_dir)
-    done_key = {(round(r["t_plus"], 3), round(r["t_minus"], 3), r["kind"]) for r in rows}
-    next_ep = max([r["ep"] for r in rows], default=-1) + 1
-    init = [p for p in initial_design(budget["n_init"], rng)
-            if (round(p[2], 3), round(p[3], 3), p[0]) not in done_key]
-    n_bo_done = sum(r["kind"] == "bo" for r in rows)
-    n_rep_done = sum(r["kind"] == "rep" for r in rows)
-    reps = []
+def drain(ctx, ex, part):
+    """Finish the runs of this part that a previous job left in flight."""
+    todo = [(ep, e) for ep, e in sorted(ctx.pending.items()) if e["part"] == part]
+    if todo:
+        print(f"  [{part}] continuing {len(todo)} runs left in flight by the previous job", flush=True)
+    futs = [ex.submit(evaluate, ctx, part, e["stage"], e["name"], e["t_plus"], e["t_minus"], e["jitter"], ep)
+            for ep, e in todo]
+    for f in futs:
+        f.result()
+
+
+def run_points(ctx, ex, part, stage, points):
+    """Run every (name, tp, tm, jitter) not already in evaluations.csv; wait for all."""
+    futs = [ex.submit(evaluate, ctx, part, stage, n, tp, tm, j) for n, tp, tm, j in points
+            if ctx.find(part, stage, tp, tm, j) is None]
+    for f in futs:
+        f.result()
+
+
+def bo_loop(ctx, ex, part, box, n_bo, workers, fit_stages, ei_stop, tag):
+    """Asynchronous Bayesian optimization inside `box`."""
+    rng = np.random.default_rng(ctx.seed + (1 if part == "A" else 2) + 100 * len(ctx.good(part, ("bo",))))
     pending = {}
-    print(f"  resume: {len(rows)} finished; to do: {len(init)} design points, "
-          f"{max(0, budget['n_bo'] - n_bo_done)} BO points", flush=True)
-
-    def ok_xy():
-        good = [r for r in rows if r["ok"] and np.isfinite(r["x_budget"]) and r["kind"] != "rep"]
-        return (np.array([to_unit(r["t_plus"], r["t_minus"]) for r in good]),
-                np.array([r["x_budget"] for r in good]))
-
-    with ThreadPoolExecutor(max_workers=args.workers) as ex:
-        kick_f = None
-        if not os.path.isfile(os.path.join(results_dir, "runs", "kick", "COMPLETE")):
-            kick_f = ex.submit(M.run_episode, kick_run(cfg), cfg, tpls, results_dir, work_root, True)
-        n_slots = args.workers - (1 if kick_f else 0)
-        while True:
-            while len(pending) < max(1, n_slots):
-                if init:
-                    kind, name, tp, tm = init.pop(0)
-                    jit = 0.0
-                elif n_bo_done + sum(v[0] == "bo" for v in pending.values()) < budget["n_bo"]:
-                    X, y = ok_xy()
-                    if len(y) < 4:
-                        break                       # wait for the design points
-                    pend = np.array([to_unit(v[2], v[3]) for v in pending.values()]).reshape(-1, 2)
-                    tp, tm = from_unit(propose(X, y, pend, rng))
-                    kind, name, tp, tm, jit = "bo", "", round(tp, 3), round(tm, 3), 0.0
-                elif not pending and not reps and n_rep_done == 0 and budget["n_rep"] > 0:
-                    X, y = ok_xy()
-                    mu, _ = GP().fit(X, y).predict(X)
-                    good = [r for r in rows if r["ok"] and np.isfinite(r["x_budget"]) and r["kind"] != "rep"]
-                    top = [good[i] for i in np.argsort(-mu)[:budget["top_k"]]]
-                    reps = [("rep", f"rep_of_ep{t['ep']:04d}", t["t_plus"], t["t_minus"], j)
-                            for t in top for j in ([0.5, -0.5, 1.0][:budget["n_rep"]])]
-                    n_rep_done = len(reps)
-                    continue
-                elif reps:
-                    kind, name, tp, tm, jit = reps.pop(0)
-                else:
-                    break
-                fut = ex.submit(evaluate, next_ep, kind, name, tp, tm, jit, cfg, tpls, results_dir, work_root, lock)
-                pending[fut] = (kind, name, tp, tm)
-                next_ep += 1
-            if not pending:
+    stopped = False
+    while True:
+        n_done = len([r for r in list(ctx.rows) if r["part"] == part and r["stage"] == "bo"])
+        while not stopped and len(pending) < workers and n_done + len(pending) < n_bo:
+            good = ctx.good(part, fit_stages)
+            X = np.array([box.to_unit(r["t_plus"], r["t_minus"]) for r in good])
+            y = np.array([r["x_budget"] for r in good])
+            if len(y) < 3:
+                stopped = True
+                print(f"  [{tag}] fewer than 3 usable runs; search skipped", flush=True)
                 break
-            done, _ = wait(list(pending), return_when=FIRST_COMPLETED)
-            for fut in done:
-                kind = pending.pop(fut)[0]
-                row = fut.result()
-                rows.append(row)
-                n_bo_done += kind == "bo"
-                print(f"  [{kind:4s}] ep{row['ep']:04d} T+ {row['t_plus']:5.2f} T- {row['t_minus']:5.2f} "
-                      f"peak {row['peak_rpm']:6.0f}  X {row['x_budget']:.4f}  P {row['p_motor']:.2f} W  "
-                      f"ok={row['ok']}  ({len(rows)} done)", flush=True)
-        if kick_f:
-            kick_f.result()
+            pend = np.array([box.to_unit(v[0], v[1]) for v in pending.values()]).reshape(-1, 2)
+            u, ei = propose(box, X, y, pend, rng)
+            if u is None or (ei_stop is not None and ei < ei_stop and n_done + len(pending) >= 3):
+                stopped = True
+                print(f"  [{tag}] search stops after {n_done + len(pending)} guided runs: largest expected "
+                      f"improvement {ei:.5f} is below the noise", flush=True)
+                break
+            tp, tm = box.from_unit(u)
+            tp, tm = round(tp, 3), round(tm, 3)
+            pending[ex.submit(evaluate, ctx, part, "bo", "", tp, tm, 0.0)] = (tp, tm)
+        if not pending:
+            return
+        done, _ = wait(list(pending), return_when=FIRST_COMPLETED)
+        for f in done:
+            pending.pop(f)
+            f.result()
 
 
 # --------------------------------------------------------------------------- #
-def kick_analysis(results_dir, cfg):
-    d = os.path.join(results_dir, "runs", "kick")
+# Part A: the procedure
+# --------------------------------------------------------------------------- #
+def kick_measure(ctx, tag):
+    cfg = ctx.cfg
+    d = os.path.join(ctx.results_dir, "runs", tag)
     m = M.read_mech(d) if os.path.isdir(d) else None
     if m is None or m["t"][-1] < cfg["episode"] - 1e-6:
         return None
-    T = cfg["run_s"] + KICK_STOP
+    run = json.load(open(os.path.join(d, "run.json")))
+    T = run["period"]
     ts = cfg["episode"] - T * round((cfg["episode"] - cfg["e5_switch"]) / T)
     t, n = m["t"], m["nVort"]
-    base = float(np.median(n[(t > ts - 10) & (t < ts - 0.5)]))
-    after = t > ts + KICK_STOP + 0.5
-    peak = float(np.max(n[after & (t < ts + 8)])) if (after & (t < ts + 8)).any() else base
+    pre = (t > max(ts - 10, 0.2 * ts)) & (t < ts - 0.2)
+    base = float(np.median(n[pre])) if pre.any() else float(n[0])
+    after = t > ts + run["kick_stop"] + 0.5
+    early = after & (t < ts + run["kick_stop"] + 8)
+    peak = float(np.max(n[early])) if early.any() else base
     above = after & (n > base + 0.5)
     back = float(t[above][-1] - ts) if above.any() else 0.0
-    return dict(cells_before=base, cells_peak_after=peak, merge_back_s=back,
+    return dict(tag=tag, stop=run["kick_stop"], cells_before=base, cells_peak_after=peak,
+                adds_cells=bool(peak > base + 0.5), merge_back_s=back,
                 still_elevated_at_end=bool(above.any() and t[above][-1] > cfg["episode"] - 1.0))
 
 
-def analyze(results_dir, cfg):
-    rows = load_evals(results_dir)
-    good = [r for r in rows if r["ok"] and np.isfinite(r["x_budget"])]
-    if len(good) < 4:
-        print(f"only {len(good)} finished runs; nothing to fit yet")
+def procedure_state(ctx):
+    """Everything Part A has decided so far, recomputed from finished runs."""
+    prm, st = ctx.prm, dict(stopped=None)
+    base = ctx.good("A", ("base",))
+    if len(base) < min(2, prm["n_base"]):
+        return st
+    xs = [r["x_budget"] for r in base]
+    st.update(x0=float(np.mean(xs)), sigma=max(float(np.std(xs, ddof=1)) if len(xs) > 1 else 0.0, 5e-4),
+              cells0=float(np.median([r["cells"] for r in base])),
+              cells0_early=float(np.nanmedian([r["cells_early"] for r in base])))
+    kicks = [k for k in (kick_measure(ctx, kick_tag(s)) for s in prm["kick_stops"]) if k]
+    st["kicks"] = kicks
+    if not kicks:
+        return st
+    adding = [k for k in kicks if k["adds_cells"]]
+    if not adding and len(kicks) < len(prm["kick_stops"]):
+        return st                                         # the longer kick has not run yet
+    if not adding and prm["enforce_decisions"]:
+        st["stopped"] = "A2: no restart added Taylor cells -> keep constant rotation"
+        return st
+    k = adding[0] if adding else kicks[-1]
+    t_m = max(k["merge_back_s"], 3.0)                     # floor: cells gone almost at once
+    st.update(t_m=t_m, t_m_is_lower_bound=bool(k["still_elevated_at_end"]),
+              scan_burst=round(min(max(t_m / 3.0, 1.0), 8.0), 2))
+    feas = [s for s in prm["scan"] if feasible(st["scan_burst"], round(s * T_VISC, 3))]
+    scan = [ctx.find("A", "scan", st["scan_burst"], round(s * T_VISC, 3)) for s in feas]
+    scan = [r for r in scan if r is not None]
+    st["scan"] = [dict(stop=r["t_minus"], x=r["x_budget"], cells=r["cells"], ok=r["ok"]) for r in scan]
+    if len(scan) < len(feas):
+        return st
+    ok = [r for r in scan if r["ok"] and np.isfinite(r["x_budget"])]
+    if not ok:
+        st["stopped"] = "A3: every stop-scan run failed"
+        return st
+    best = max(ok, key=lambda r: r["x_budget"])
+    st.update(s_star=best["t_minus"], scan_gain=best["x_budget"] - st["x0"])
+    if st["scan_gain"] <= 3 * st["sigma"] and prm["enforce_decisions"]:
+        st["stopped"] = "A3: no stop length beat constant rotation by 3 sigma -> keep constant rotation"
+        return st
+    tp_lo, tp_hi = max(0.5, t_m / 10.0), min(max(t_m / 2.0, 1.5), 12.0)
+    st["box"] = dict(tp=(round(tp_lo, 3), round(tp_hi, 3)),
+                     tm=(round(max(st["s_star"] / 2.0, MIN_STOP), 3), round(2.0 * st["s_star"], 3)))
+    return st
+
+
+def ensure_kick(ctx, mult):
+    tag = kick_tag(mult)
+    if not os.path.isfile(os.path.join(ctx.results_dir, "runs", tag, "COMPLETE")):
+        M.run_episode(kick_run(ctx.cfg, mult * T_VISC, tag), ctx.cfg, ctx.tpls, ctx.results_dir, ctx.work_root, True)
+
+
+def part_a(ctx, workers):
+    prm = ctx.prm
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        kf = ex.submit(ensure_kick, ctx, prm["kick_stops"][0])          # A2 alongside A1
+        drain(ctx, ex, "A")
+        run_points(ctx, ex, "A", "base", [("constant", 4.5, 0.0, j) for j in ([0.0] + JITTER)[:prm["n_base"]]])
+        kf.result()
+        st = procedure_state(ctx)
+        if "t_m" not in st and st["stopped"] is None and len(prm["kick_stops"]) > 1:
+            ensure_kick(ctx, prm["kick_stops"][1])
+            st = procedure_state(ctx)
+        if st["stopped"] or "t_m" not in st:
+            print(f"  [A] {st['stopped'] or 'kick not measurable; procedure cannot continue'}", flush=True)
+            return
+        print(f"  [A] baseline X0 = {st['x0']:.4f}, sigma = {st['sigma']:.4f}, cells {st['cells0']:.0f}; "
+              f"kick merge-back t_m = {st['t_m']:.1f} s -> scan bursts {st['scan_burst']:.2f} s", flush=True)
+        run_points(ctx, ex, "A", "scan", [(f"scan_{s:g}tnu", st["scan_burst"], round(s * T_VISC, 3), 0.0)
+                                          for s in prm["scan"] if feasible(st["scan_burst"], round(s * T_VISC, 3))])
+        st = procedure_state(ctx)
+        if st["stopped"] or "box" not in st:
+            print(f"  [A] {st['stopped'] or 'stop scan incomplete'}", flush=True)
+            return
+        box = Box(st["box"]["tp"], st["box"]["tm"])
+        print(f"  [A] best stop s* = {st['s_star']:.2f} s (gain {st['scan_gain']:+.4f}); search box: burst "
+              f"{box.tp[0]:.2f}-{box.tp[1]:.2f} s, stop {box.tm[0]:.2f}-{box.tm[1]:.2f} s", flush=True)
+        init = box.space_filling(prm["a_init"], np.random.default_rng(ctx.seed + 11))
+        run_points(ctx, ex, "A", "init", [("", tp, tm, 0.0) for tp, tm in init])
+        bo_loop(ctx, ex, "A", box, prm["a_bo"], workers, ("scan", "init", "bo"), st["sigma"], "A")
+        if prm["n_rep"] > 0:
+            run_points(ctx, ex, "A", "rep", [(f"rep_of_ep{t['ep']:04d}", t["t_plus"], t["t_minus"], j)
+                                             for t in a_top(ctx, box) for j in JITTER[:prm["n_rep"]]])
+
+
+def a_top(ctx, box):
+    """Top schedules of Part A by GP mean. Schedules already replicated stay in
+    the list, so a restart does not pick a different top three."""
+    good = sorted(ctx.good("A", ("scan", "init", "bo")), key=lambda r: r["ep"])
+    if not good:
+        return []
+    done = {r["name"] for r in list(ctx.rows) if r["part"] == "A" and r["stage"] == "rep"}
+    fixed = [r for r in good if f"rep_of_ep{r['ep']:04d}" in done]
+    X = np.array([box.to_unit(r["t_plus"], r["t_minus"]) for r in good])
+    mu, _ = GP().fit(X, np.array([r["x_budget"] for r in good])).predict(X)
+    rest = [good[i] for i in np.argsort(-mu) if good[i] not in fixed]
+    return (fixed + rest)[:max(ctx.prm["top_k"], len(fixed))]
+
+
+def a_winner(ctx, st):
+    """Winner = highest mean over the original run and its replicates."""
+    if "box" not in st:
+        return None
+    best = None
+    for t in a_top(ctx, Box(st["box"]["tp"], st["box"]["tm"])):
+        xs = [t["x_budget"]] + [r["x_budget"] for r in ctx.good("A", ("rep",))
+                                if r["name"] == f"rep_of_ep{t['ep']:04d}"]
+        c = dict(t_plus=t["t_plus"], t_minus=t["t_minus"], x=float(np.mean(xs)), n=len(xs),
+                 sd=float(np.std(xs, ddof=1)) if len(xs) > 1 else float("nan"), p_motor=t["p_motor"],
+                 peak_rpm=t["peak_rpm"], cells=t["cells"], ep=t["ep"])
+        if best is None or c["x"] > best["x"]:
+            best = c
+    return best
+
+
+# --------------------------------------------------------------------------- #
+# Part B: the audit
+# --------------------------------------------------------------------------- #
+def part_b(ctx, workers):
+    prm = ctx.prm
+    box = Box(prm["b_tp"], prm["b_tm"])
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        drain(ctx, ex, "B")
+        refs = [(n, tp, tm) for n, (tp, tm) in prm["refs"].items() if feasible(tp, tm)]
+        init = box.space_filling(prm["b_init"], np.random.default_rng(ctx.seed + 22),
+                                 avoid=[(tp, tm) for _, tp, tm in refs if box.contains(tp, tm)])
+        futs = [ex.submit(evaluate, ctx, "B", "ref", n, tp, tm, 0.0) for n, tp, tm in refs
+                if ctx.find("B", "ref", tp, tm) is None]
+        futs += [ex.submit(evaluate, ctx, "B", "init", "", tp, tm, 0.0) for tp, tm in init
+                 if ctx.find("B", "init", tp, tm) is None]
+        for f in futs:
+            f.result()
+        bo_loop(ctx, ex, "B", box, prm["b_bo"], workers, ("ref", "init", "bo"), None, "B")
+
+
+# --------------------------------------------------------------------------- #
+# Analysis
+# --------------------------------------------------------------------------- #
+def analyze(ctx):
+    prm, rd = ctx.prm, ctx.results_dir
+    st = procedure_state(ctx)
+    if "x0" not in st:
+        print("baseline not finished; nothing to report yet")
         return
-    main_rows = [r for r in good if r["kind"] != "rep"]
-    X = np.array([to_unit(r["t_plus"], r["t_minus"]) for r in main_rows])
-    y = np.array([r["x_budget"] for r in main_rows])
-    gp = GP().fit(X, y)
-    cand = candidates(np.random.default_rng(0))
-    mu, sd = gp.predict(cand)
-    i = int(np.argmax(mu))
-    tp_o, tm_o = from_unit(cand[i])
-    best_obs = max(main_rows, key=lambda r: r["x_budget"])
-    reps = [r for r in good if r["kind"] == "rep"]
-    sig = gp.noise_sigma()
-    if reps:
-        groups = {}
-        for r in reps:
-            groups.setdefault(r["name"], []).append(r["x_budget"])
-        res_ = [v - np.mean(vs) for vs in groups.values() if len(vs) > 1 for v in vs]
-        if len(res_) > 1:
-            sig = float(np.std(res_, ddof=len(groups)) if len(res_) > len(groups) else np.std(res_))
-    refs = {}
-    for name, (tp, tm) in REFS.items():
-        hit = [r for r in main_rows if abs(r["t_plus"] - tp) < 1e-6 and abs(r["t_minus"] - tm) < 1e-6]
-        if hit:
-            refs[name] = {k: hit[0][k] for k in ("x_budget", "x_out", "p_motor", "peak_rpm", "cells")}
-    order = sorted(main_rows, key=lambda r: r["ep"])
-    run_best = np.maximum.accumulate([r["x_budget"] for r in order])
-    n_to = int(np.argmax(run_best >= best_obs["x_budget"] - 2 * sig)) + 1
-    kick = kick_analysis(results_dir, cfg)
-    scan = sorted((r for r in main_rows if abs(r["t_plus"] - 4.5) < 1e-6 and r["t_minus"] <= 2.0 + 1e-9
-                   and r["kind"] in ("ref", "scan")), key=lambda r: r["t_minus"])
-    rep = dict(
-        objective="wall-budget conversion at mean 500 rpm, peak <= 2500 rpm, short axis-outlet model, Sc 1e4",
-        n_runs=len(rows), n_ok=len(good), noise_sigma=sig, viscous_time_s=T_VISC,
-        gp_optimum=dict(t_plus=tp_o, t_minus=tm_o, x=float(mu[i]), sd=float(sd[i]),
-                        peak_rpm=MEAN * (tp_o + tm_o) / tp_o, duty=tp_o / (tp_o + tm_o)),
-        best_observed={k: best_obs[k] for k in ("ep", "t_plus", "t_minus", "peak_rpm", "x_budget", "p_motor", "cells")},
-        references=refs,
-        optimum_minus={n: float(mu[i]) - v["x_budget"] for n, v in refs.items()},
-        beats_lg_optimum=bool("lg_opt_D20_T30" in refs and mu[i] - refs["lg_opt_D20_T30"]["x_budget"] > 3 * sig),
-        ours_within_noise_of_optimum=bool("ours_4p5_0p5" in refs and mu[i] - refs["ours_4p5_0p5"]["x_budget"] < 3 * sig),
-        runs_to_within_2sigma_of_best=n_to,
-        optimum_stop_inside_step4_bounds=bool(0.5 * T_VISC <= tm_o <= 5 * T_VISC),
-        stop_scan=[dict(stop=r["t_minus"], x=r["x_budget"], cells=r["cells"]) for r in scan],
-        kick=kick)
-    json.dump(rep, open(os.path.join(results_dir, "method_report.json"), "w"), indent=2, default=float)
-    cmd = (f"python3 experiments/frontier/lg_replica.py --resume --work_root experiments/frontier/_work_lg "
-           f"--extra bo_opt:{tp_o:.2f}:{tm_o:.2f}")
-    if abs(best_obs["t_plus"] - tp_o) + abs(best_obs["t_minus"] - tm_o) > 0.05:
-        cmd += f" --extra bo_best_obs:{best_obs['t_plus']:.2f}:{best_obs['t_minus']:.2f}"
-    open(os.path.join(results_dir, "CONFIRM.txt"), "w").write(
-        "Tall-reactor confirmation of the search result (run from taylorCouetteGym/; on Carya put the\n"
-        "same --extra flags on the python line of run_carya_lg_replica.slurm and sbatch it):\n\n" + cmd + "\n")
+    sig, x0 = st["sigma"], st["x0"]
+    win = a_winner(ctx, st)
+    n_a = len([r for r in ctx.rows if r["part"] == "A"]) + len(st.get("kicks", []))
+    boxB = Box(prm["b_tp"], prm["b_tm"])
+    b_good = sorted(ctx.good("B", ("ref", "init", "bo")), key=lambda r: r["ep"])
+    rep = dict(conditions="shortened LG replica: axis-side outlet, D 1e-9, mean 500 rpm, peak <= 2500 rpm",
+               viscous_time_s=T_VISC, part_a=dict(state=st, winner=win, runs=n_a), part_b=None, comparison={})
+    b_best = gp = None
+    if len(b_good) >= 4:
+        X = np.array([boxB.to_unit(r["t_plus"], r["t_minus"]) for r in b_good])
+        y = np.array([r["x_budget"] for r in b_good])
+        gp = GP().fit(X, y)
+        cand = boxB.candidates(np.random.default_rng(0))
+        mu, sd = gp.predict(cand)
+        i = int(np.argmax(mu))
+        tp_o, tm_o = boxB.from_unit(cand[i])
+        b_best = max(b_good, key=lambda r: r["x_budget"])
+        n_to = int(np.argmax(np.maximum.accumulate(y) >= b_best["x_budget"] - 2 * sig)) + 1
+        refs = {r["name"]: {k: r[k] for k in ("t_plus", "t_minus", "x_budget", "p_motor", "peak_rpm", "cells")}
+                for r in b_good if r["stage"] == "ref"}
+        rep["part_b"] = dict(runs=len([r for r in ctx.rows if r["part"] == "B"]), n_ok=len(b_good),
+                             gp_optimum=dict(t_plus=tp_o, t_minus=tm_o, x=float(mu[i]), sd=float(sd[i])),
+                             best_observed={k: b_best[k] for k in ("ep", "t_plus", "t_minus", "x_budget", "p_motor",
+                                                                   "peak_rpm", "cells")},
+                             runs_to_within_2sigma_of_best=n_to, references=refs)
+        c = rep["comparison"]
+        if win:
+            c["winner_minus_audit_best"] = win["x"] - b_best["x_budget"]
+            c["procedure_found_optimum"] = bool(win["x"] >= b_best["x_budget"] - 3 * sig)
+            c["runs_procedure"] = n_a
+            c["runs_audit_needed"] = n_to
+            c["audit_best_inside_procedure_box"] = bool(
+                Box(st["box"]["tp"], st["box"]["tm"]).contains(b_best["t_plus"], b_best["t_minus"]))
+            for n, v in refs.items():
+                c[f"winner_minus_{n}"] = win["x"] - v["x_budget"]
+            if "lg_opt_D20_T30" in refs:
+                c["winner_beats_lg_optimum"] = bool(win["x"] - refs["lg_opt_D20_T30"]["x_budget"] > 3 * sig)
+        c["audit_best_minus_constant"] = b_best["x_budget"] - x0
+        for n, v in refs.items():
+            c[f"audit_best_minus_{n}"] = b_best["x_budget"] - v["x_budget"]
+    # screen: logged for every square-wave run of both parts
+    scr = [r for r in ctx.rows if r["ok"] and r["t_minus"] >= MIN_STOP and np.isfinite(r["cells_early"])
+           and np.isfinite(r["x_budget"]) and r["stage"] != "rep"]
+    if scr and np.isfinite(st.get("cells0_early", np.nan)):
+        drop = [r for r in scr if r["cells_early"] <= st["cells0_early"] + 0.5]
+        keep = [r for r in scr if r["cells_early"] > st["cells0_early"] + 0.5]
+        top = max(r["x_budget"] for r in scr)
+        ep_len = ctx.cfg["episode"]
+        rep["screen"] = dict(
+            runs=len(scr), would_abandon=len(drop), baseline_cells_early=st["cells0_early"],
+            best_abandoned_x=max((r["x_budget"] for r in drop), default=None),
+            best_kept_x=max((r["x_budget"] for r in keep), default=None),
+            abandons_a_schedule_within_3sigma_of_best=bool(any(r["x_budget"] >= top - 3 * sig for r in drop)),
+            sim_time_saved_fraction=float(sum(1 - min(r["t_early"], ep_len) / ep_len for r in drop) / len(scr)))
+    json.dump(rep, open(os.path.join(rd, "method_report.json"), "w"), indent=2, default=float)
 
-    print(f"\n{len(good)} runs OK of {len(rows)}; noise sd {sig:.4f}")
-    print(f"GP optimum: T+ {tp_o:.2f} s, T- {tm_o:.2f} s (peak {MEAN * (tp_o + tm_o) / tp_o:.0f} rpm) "
-          f"X = {mu[i]:.4f} +- {sd[i]:.4f}")
-    print(f"best observed: ep{best_obs['ep']:04d} T+ {best_obs['t_plus']:.2f} T- {best_obs['t_minus']:.2f} "
-          f"X = {best_obs['x_budget']:.4f}, P = {best_obs['p_motor']:.2f} W")
-    for n, v in refs.items():
-        print(f"  {n:16s} X = {v['x_budget']:.4f}  P = {v['p_motor']:5.2f} W  peak {v['peak_rpm']:5.0f}  "
-              f"optimum - this = {mu[i] - v['x_budget']:+.4f}")
-    print(f"beats LG optimum by > 3 sigma: {rep['beats_lg_optimum']};  our 4.5/0.5 schedule within noise of the "
-          f"optimum: {rep['ours_within_noise_of_optimum']}")
-    if kick:
-        print(f"kick: cells {kick['cells_before']:.0f} -> {kick['cells_peak_after']:.0f}, back after {kick['merge_back_s']:.1f} s")
-    print("confirmation command written to CONFIRM.txt")
+    print(f"\nPART A (procedure): baseline X0 = {x0:.4f}, sigma = {sig:.4f}, {n_a} runs")
+    if st["stopped"]:
+        print(f"  procedure stopped: {st['stopped']}")
+    if win:
+        print(f"  winner: T+ {win['t_plus']:.2f} s, T- {win['t_minus']:.2f} s, peak {win['peak_rpm']:.0f} rpm, "
+              f"X = {win['x']:.4f} (n = {win['n']}), gain over constant {win['x'] - x0:+.4f}, P = {win['p_motor']:.2f} W")
+    if b_best:
+        pb = rep["part_b"]
+        print(f"PART B (audit): {pb['n_ok']} runs; best observed T+ {b_best['t_plus']:.2f} T- {b_best['t_minus']:.2f} "
+              f"X = {b_best['x_budget']:.4f}; reached within 2 sigma after {pb['runs_to_within_2sigma_of_best']} runs")
+        for n, v in pb["references"].items():
+            print(f"  {n:16s} X = {v['x_budget']:.4f}  P = {v['p_motor']:5.2f} W  peak {v['peak_rpm']:5.0f}")
+        for k, v in rep["comparison"].items():
+            print(f"  {k}: {v if isinstance(v, (bool, int)) else f'{v:+.4f}'}")
+    if "screen" in rep:
+        s_ = rep["screen"]
+        print(f"SCREEN: would abandon {s_['would_abandon']} of {s_['runs']} runs; abandons a near-best schedule: "
+              f"{s_['abandons_a_schedule_within_3sigma_of_best']}")
+    extras = []
+    if win:
+        extras.append(f"--extra procedure_winner:{win['t_plus']:.2f}:{win['t_minus']:.2f}")
+    if b_best and not (win and abs(win["t_plus"] - b_best["t_plus"]) + abs(win["t_minus"] - b_best["t_minus"]) < 0.05):
+        extras.append(f"--extra audit_best:{b_best['t_plus']:.2f}:{b_best['t_minus']:.2f}")
+    if extras:
+        open(os.path.join(rd, "CONFIRM.txt"), "w").write(
+            "Full-height confirmation on the LG replica (run from taylorCouetteGym/; on Carya add the\n"
+            "same --extra flags to the python line of run_carya_lg_replica.slurm and sbatch it):\n\n"
+            "python3 experiments/frontier/lg_replica.py --resume --work_root experiments/frontier/_work_lg "
+            + " ".join(extras) + "\n")
+        print("confirmation command written to CONFIRM.txt")
 
-    # ---- figures ----------------------------------------------------------
-    lo, hi = BOX["tp"]
-    g0, g1 = np.linspace(0, 1, 90), np.linspace(0, 1, 90)
-    G = np.array([[a, b] for b in g1 for a in g0])
-    mg, _ = gp.predict(G)
-    feas = np.array([feasible(*from_unit(u)) for u in G])
-    Z = np.where(feas, mg, np.nan).reshape(90, 90)
-    fig, ax = plt.subplots(figsize=(7.5, 5.2))
-    cs = ax.contourf(lo + g0 * (hi - lo), g1, Z, 24, cmap="viridis")
-    fig.colorbar(cs, label="conversion (GP mean)")
-    ax.scatter([r["t_plus"] for r in main_rows], [to_unit(r["t_plus"], r["t_minus"])[1] for r in main_rows],
-               c="w", s=12, edgecolors="k", linewidths=0.4)
-    mk = {"constant": "o", "lg_opt_D20_T30": "s", "lg_min_D80_T5": "v", "ours_4p5_0p5": "D"}
-    for n, (tp, tm) in REFS.items():
-        if lo <= tp <= hi and tm <= BOX["tm_max"]:
-            ax.plot(tp, to_unit(tp, tm)[1], mk[n], color="#c8102e", ms=9, mec="w", label=n)
-    ax.plot(tp_o, to_unit(tp_o, tm_o)[1], "*", color="gold", ms=18, mec="k", label="GP optimum")
-    ticks = [t for t in (0, 0.25, 0.5, 1, 2, 4, 8, 16, 26) if t <= BOX["tm_max"]]
-    ax.set_yticks([math.sqrt(t / BOX["tm_max"]) for t in ticks])
-    ax.set_yticklabels([f"{t:g}" for t in ticks])
-    ax.set_xlabel("burst length T+ [s]")
-    ax.set_ylabel("stop length T- [s]  (white region: peak would exceed 2500 rpm)")
-    ax.set_title("Mean 500 rpm, Lopez-Guajardo conditions, short axis-outlet model", fontsize=10)
-    ax.legend(fontsize=7, loc="upper left")
-    fig.tight_layout()
-    fig.savefig(os.path.join(results_dir, "method_surface.png"), dpi=160)
-    plt.close(fig)
+    # ---- figure -----------------------------------------------------------
+    fig, ax = plt.subplots(1, 3, figsize=(15, 4.4))
+    a0 = ax[0]
 
-    fig, ax = plt.subplots(1, 3, figsize=(14, 4))
-    if scan:
-        ax[0].plot([r["t_minus"] for r in scan], [r["x_budget"] for r in scan], "-o", color="#222222")
-        ax[0].axvspan(0.5 * T_VISC, 5 * T_VISC, color="#c8102e", alpha=0.08, label="step-4 bounds")
-        ax[0].legend(fontsize=8)
-    ax[0].set_xlabel("stop length [s] (4.5 s bursts)")
-    ax[0].set_ylabel("conversion")
-    ax[0].set_title("step 4a: stop scan", fontsize=9)
-    ax[1].plot(range(1, len(order) + 1), [r["x_budget"] for r in order], ".", color="#999999")
-    ax[1].plot(range(1, len(order) + 1), run_best, "-", color="#c8102e")
-    for n, v in refs.items():
-        ax[1].axhline(v["x_budget"], ls=":", lw=1, color="k")
-        ax[1].text(len(order), v["x_budget"], n, fontsize=6, ha="right", va="bottom")
-    ax[1].set_xlabel("run number")
-    ax[1].set_ylabel("conversion")
-    ax[1].set_title("step 5: search progress", fontsize=9)
-    ax[2].scatter([r["p_motor"] for r in main_rows], [r["x_budget"] for r in main_rows], s=14, c="#999999")
-    for n, v in refs.items():
-        ax[2].plot(v["p_motor"], v["x_budget"], mk[n], color="#c8102e", ms=9, mec="w", label=n)
-    ax[2].plot(best_obs["p_motor"], best_obs["x_budget"], "*", color="gold", ms=16, mec="k", label="best found")
+    def yv(tm):
+        return boxB.to_unit(boxB.tp[0], tm)[1]
+
+    if gp is not None:
+        g = np.linspace(0, 1, 80)
+        G = np.array([[a, b] for b in g for a in g])
+        mg, _ = gp.predict(G)
+        Z = np.where([feasible(*boxB.from_unit(u)) for u in G], mg, np.nan).reshape(80, 80)
+        cs = a0.contourf(boxB.tp[0] + g * (boxB.tp[1] - boxB.tp[0]), g, Z, 22, cmap="viridis")
+        fig.colorbar(cs, ax=a0, label="conversion (audit GP mean)")
+    a0.scatter([r["t_plus"] for r in b_good], [yv(r["t_minus"]) for r in b_good], c="w", s=10,
+               edgecolors="k", linewidths=0.4, label="audit runs")
+    a_sq = [r for r in ctx.good("A", ("scan", "init", "bo")) if r["t_minus"] >= MIN_STOP]
+    a0.scatter([r["t_plus"] for r in a_sq], [yv(r["t_minus"]) for r in a_sq], c="#ff7f0e", s=14, edgecolors="k",
+               linewidths=0.4, label="procedure runs")
+    if "box" in st:
+        b = st["box"]
+        a0.plot([b["tp"][0], b["tp"][1], b["tp"][1], b["tp"][0], b["tp"][0]],
+                [yv(b["tm"][0]), yv(b["tm"][0]), yv(b["tm"][1]), yv(b["tm"][1]), yv(b["tm"][0])],
+                "-", color="#ff7f0e", lw=1.5, label="procedure search box")
+    mk = {"lg_opt_D20_T30": "s", "lg_min_D80_T5": "v", "ours_4p5_0p5": "D"}
+    for n, (tp, tm) in prm["refs"].items():
+        a0.plot(tp, yv(tm), mk.get(n, "o"), color="#c8102e", ms=8, mec="w", label=n)
+    if win:
+        a0.plot(win["t_plus"], yv(win["t_minus"]), "*", color="gold", ms=17, mec="k", label="procedure winner")
+    if b_best:
+        a0.plot(b_best["t_plus"], yv(b_best["t_minus"]), "P", color="w", ms=10, mec="k", label="audit best")
+    ticks = [t for t in (0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 26) if boxB.tm[0] <= t <= boxB.tm[1]]
+    a0.set_yticks([yv(t) for t in ticks])
+    a0.set_yticklabels([f"{t:g}" for t in ticks])
+    a0.set_xlabel("burst length [s]")
+    a0.set_ylabel("stop length [s]")
+    a0.legend(fontsize=6, loc="upper left")
+    a0.set_title("where each search looked", fontsize=9)
+    for part, col, lab in (("A", "#ff7f0e", "procedure (Part A)"), ("B", "#1f77b4", "audit (Part B)")):
+        rr = sorted([r for r in ctx.rows if r["part"] == part and r["ok"] and np.isfinite(r["x_budget"])
+                     and r["stage"] != "rep"], key=lambda r: r["ep"])
+        if rr:
+            ax[1].plot(range(1, len(rr) + 1), np.maximum.accumulate([r["x_budget"] for r in rr]), "-", color=col, label=lab)
+    ax[1].axhline(x0, ls=":", color="k", lw=1)
+    ax[1].set_xlabel("runs used")
+    ax[1].set_ylabel("best conversion so far (dotted: constant 500 rpm)")
+    ax[1].legend(fontsize=8)
+    ax[1].set_title("how fast each search got there", fontsize=9)
+    allg = [r for r in ctx.rows if r["ok"] and np.isfinite(r["x_budget"])]
+    ax[2].scatter([r["p_motor"] for r in allg], [r["x_budget"] for r in allg], s=12, c="#999999")
+    for r in b_good:
+        if r["stage"] == "ref":
+            ax[2].plot(r["p_motor"], r["x_budget"], mk.get(r["name"], "o"), color="#c8102e", ms=8, mec="w", label=r["name"])
+    if win:
+        ax[2].plot(win["p_motor"], win["x"], "*", color="gold", ms=16, mec="k", label="procedure winner")
     ax[2].set_xscale("log")
     ax[2].set_xlabel("mean motor power [W]")
     ax[2].set_ylabel("conversion")
-    ax[2].set_title("every schedule tried: conversion vs power", fontsize=9)
     ax[2].legend(fontsize=7)
-    for a_ in ax:
+    ax[2].set_title("every schedule tried", fontsize=9)
+    for a_ in ax[1:]:
         a_.grid(True, alpha=0.3)
+    fig.suptitle("Box 1 procedure vs unrestricted search, shortened LG replica, mean 500 rpm", fontsize=10)
     fig.tight_layout()
-    fig.savefig(os.path.join(results_dir, "method_summary.png"), dpi=160)
+    fig.savefig(os.path.join(rd, "method_summary.png"), dpi=160)
     plt.close(fig)
 
 
@@ -486,9 +716,8 @@ def main():
     ap.add_argument("--fast", action="store_true", help="one pressure-velocity pass per step (about 2x faster)")
     ap.add_argument("--resume", action="store_true", help="(always on: evaluations.csv is reloaded)")
     ap.add_argument("--analyze-only", action="store_true")
-    ap.add_argument("--list", action="store_true", help="print the design points")
-    ap.add_argument("--workers", type=int, default=None)
-    ap.add_argument("--n_bo", type=int, default=None)
+    ap.add_argument("--part", choices=["A", "B", "both"], default="both")
+    ap.add_argument("--workers", type=int, default=None, help="total; Part A gets 10 of them, Part B the rest")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--results_dir", default=None)
     ap.add_argument("--work_root", default=None)
@@ -498,26 +727,12 @@ def main():
     M.D_MOL = LG.D_LG
     M.MEAN_RPM = MEAN                           # warm-up speed
     cfg = dict(M.SMOKE if args.smoke else M.FULL)
-    budget = dict(SMOKE_BUDGET if args.smoke else BUDGET)
-    if args.smoke:
-        BOX.update(SMOKE_BOX)
-        REFS.clear()
-        REFS.update({"constant": (1.0, 0.0), "ours_4p5_0p5": (1.0, 0.4)})
-        SCAN_STOPS.clear()
-    if args.n_bo is not None:
-        budget["n_bo"] = args.n_bo
-    args.workers = args.workers or (4 if args.smoke else 44)
+    prm = dict(SMOKE_P if args.smoke else P)
+    workers = args.workers or (6 if args.smoke else 44)
     results_dir = args.results_dir or os.path.join(RESULTS_ROOT, "smoke_lg_method" if args.smoke else "lg_method")
-    if args.list:
-        for kind, name, tp, tm in initial_design(budget["n_init"], np.random.default_rng(args.seed)):
-            print(f"{kind:5s} {name:16s} T+ {tp:5.2f} s  T- {tm:5.2f} s  peak {MEAN * (tp + tm) / tp:6.0f} rpm  "
-                  f"duty {tp / (tp + tm):.2f}")
-        print(f"then {budget['n_bo']} BO points, {budget['top_k']} x {budget['n_rep']} replicates, 1 kick run; "
-              f"viscous time {T_VISC:.2f} s")
-        return
     os.makedirs(results_dir, exist_ok=True)
     if args.analyze_only:
-        analyze(results_dir, cfg)
+        analyze(Ctx(cfg, {}, results_dir, results_dir, prm, args.seed))
         return
     for app in ("pimpleFoam", "foamDictionary", "blockMesh", "checkMesh"):
         if shutil.which(app) is None:
@@ -528,12 +743,32 @@ def main():
     t0 = time.time()
     root, base = LG.compiled_base("ax", tpl_root, height="short")
     tpls = {"nu1": M.warm_template(base, root, "nu1", cfg)}
-    print(f"Box 1 method under LG conditions -> {results_dir}\n  short axis-outlet model, D = {M.D_MOL:g}, mean "
-          f"{MEAN:g} rpm, {cfg['episode']:g} s runs, {args.workers} workers; templates ready "
+    ctx = Ctx(cfg, tpls, results_dir, work_root, prm, args.seed)
+    both = args.part == "both"
+    wa = min(10, max(2, workers // 2)) if both else workers
+    wb = max(1, workers - wa) if both else workers
+    print(f"Box 1 procedure under LG conditions -> {results_dir}\n  shortened LG replica, D = {M.D_MOL:g}, mean "
+          f"{MEAN:g} rpm, {cfg['episode']:g} s runs; {len(ctx.rows)} runs already finished; templates ready "
           f"({(time.time() - t0) / 60:.1f} min)", flush=True)
-    search(args, cfg, budget, results_dir, work_root, tpls)
-    print(f"\nsearch done in {(time.time() - t0) / 3600:.2f} h", flush=True)
-    analyze(results_dir, cfg)
+    errs = []
+
+    def guarded(fn, w):
+        try:
+            fn(ctx, w)
+        except Exception as e:                   # report it and let the other part finish
+            traceback.print_exc()
+            errs.append(e)
+
+    jobs = ([(part_a, wa)] if args.part in ("A", "both") else []) + ([(part_b, wb)] if args.part in ("B", "both") else [])
+    threads = [threading.Thread(target=guarded, args=j) for j in jobs]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    print(f"\nfinished in {(time.time() - t0) / 3600:.2f} h", flush=True)
+    analyze(ctx)
+    if errs:
+        sys.exit(f"{len(errs)} part(s) raised an error; see the traceback above")
 
 
 if __name__ == "__main__":
