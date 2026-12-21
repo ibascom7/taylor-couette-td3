@@ -1,0 +1,3 @@
+# node-persistent work dirs (full OpenFOAM cases) and pipeline smoke tests
+_work*/
+results/smoke_*/

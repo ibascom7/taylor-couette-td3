@@ -1,0 +1,44 @@
+{
+  "n_runs": 42,
+  "groups": [
+    {
+      "group": "nu0p7",
+      "n": 10,
+      "spearman_cells_early": 0.5222329678670935,
+      "spearman_x_early": 0.6,
+      "cells_constant": 4.0,
+      "kept": 9,
+      "best_survives": true,
+      "regret": 0.0,
+      "t_early_max": 20.0,
+      "mean_x_kept": 0.3740866745739055,
+      "mean_x_dropped": 0.3316935370254097
+    },
+    {
+      "group": "nu1",
+      "n": 19,
+      "spearman_cells_early": 0.8126503555844667,
+      "spearman_x_early": 0.543859649122807,
+      "cells_constant": 4.0,
+      "kept": 17,
+      "best_survives": true,
+      "regret": 0.0,
+      "t_early_max": 21.699999999999996,
+      "mean_x_kept": 0.37317528201177885,
+      "mean_x_dropped": 0.3344263925324147
+    },
+    {
+      "group": "nu2",
+      "n": 13,
+      "spearman_cells_early": 0.7319250547114,
+      "spearman_x_early": -0.03296703296703297,
+      "cells_constant": 6.0,
+      "kept": 3,
+      "best_survives": true,
+      "regret": 0.0,
+      "t_early_max": 22.9,
+      "mean_x_kept": 0.37030317057813145,
+      "mean_x_dropped": 0.3646126681937797
+    }
+  ]
+}
