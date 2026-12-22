@@ -95,7 +95,10 @@ REACTORS = {
         label="Short reactor", case="side_outlet_case_sc1075_graded", cfg={},
         const=[100, 150, 200, 250, 300, 333, 400, 500, 700, 1000],
         pulsed=[(m, s) for m in [100, 150, 200, 300, 400, 500, 700] for s in [0.25, 0.5, 0.75, 1.0]],
-        rep_points=[(300, 0.0), (300, 0.5)], n_rep=3, rest=[300, 500, 1000]),
+        rep_points=[(300, 0.0), (300, 0.5)], n_rep=3,
+        # every constant speed is also started from rest: above ~400 rpm the warmed (300 rpm)
+        # start keeps 4 Taylor cells while a start from rest gives 6 and a higher conversion
+        rest=[100, 150, 200, 250, 300, 333, 400, 500, 700, 1000]),
     "tall": dict(
         label="Tall reactor", case="side_outlet_case_sc1075_graded", mesh_from="full_tc_grad_case",
         cfg=dict(episode=390.0, warm=130.0, window=130.0, write=10.0),
