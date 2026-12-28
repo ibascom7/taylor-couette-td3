@@ -1,0 +1,28 @@
+{
+  "exp": "lg",
+  "nu_tag": "ax",
+  "geom": "ax",
+  "nu_f": 1.0,
+  "stop": 0.0,
+  "w_lo": 0.0,
+  "w_hi": 800.0,
+  "mean": 800.0,
+  "rep": 0,
+  "run_s": 4.5,
+  "period": 4.5,
+  "tag": "ax_c0800",
+  "label": "c0800",
+  "kind": "wave",
+  "lg": 0.64,
+  "duty": 1.0,
+  "cfg": {
+    "episode": 320.0,
+    "warm": 0.0,
+    "run_s": 4.5,
+    "window": 130.0,
+    "write": 10.0,
+    "clock_t0": 30.0,
+    "e3_stop": 0.5,
+    "e5_switch": 60.0
+  }
+}

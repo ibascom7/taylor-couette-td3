@@ -1,0 +1,4 @@
+Full-height confirmation on the LG replica (run from taylorCouetteGym/; on Carya add the
+same --extra flags to the python line of run_carya_lg_replica.slurm and sbatch it):
+
+python3 experiments/frontier/lg_replica.py --resume --work_root experiments/frontier/_work_lg --extra procedure_winner:6.75:3.72 --extra audit_best:7.86:25.03

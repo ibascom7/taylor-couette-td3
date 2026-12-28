@@ -1,0 +1,149 @@
+{
+  "metric": "x_budget",
+  "protocol": {
+    "episode": 390.0,
+    "warm": 130.0,
+    "window": 130.0,
+    "run_s": 4.5,
+    "maxCo": 0.9,
+    "ramp": 0.05
+  },
+  "n_runs": 12,
+  "n_ok": 12,
+  "sigma": 0.002,
+  "noise": {},
+  "constant": [
+    {
+      "rpm": 200.0,
+      "x": 0.7559869111614074,
+      "x_out": 0.7560315344174307,
+      "power": 2.5649694087360855,
+      "cells": 18.0,
+      "drift": -0.0015897481350308773
+    },
+    {
+      "rpm": 300.0,
+      "x": 0.7790701483011593,
+      "x_out": 0.7761106106604846,
+      "power": 3.7403703718872436,
+      "cells": 16.0,
+      "drift": -0.002762913852307758
+    },
+    {
+      "rpm": 333.0,
+      "x": 0.785706045634535,
+      "x_out": 0.7839036339873154,
+      "power": 4.129411912723525,
+      "cells": 14.0,
+      "drift": 0.0001730649418846264
+    },
+    {
+      "rpm": 500.0,
+      "x": 0.8255830449310312,
+      "x_out": 0.8232047951629231,
+      "power": 6.107939525482774,
+      "cells": 14.0,
+      "drift": 0.0003814988876923442
+    },
+    {
+      "rpm": 700.0,
+      "x": 0.8796499178155393,
+      "x_out": 0.8753955161374463,
+      "power": 8.5015379367605,
+      "cells": 22.0,
+      "drift": 0.0006577010922385051
+    }
+  ],
+  "per_mean": [
+    {
+      "mean_rpm": 200.0,
+      "re_over_rec": 3.2722513089005236,
+      "n_stops": 1,
+      "best_stop": 0.5,
+      "best_x": 0.8653348059585643,
+      "best_x_out": 0.8646886638486694,
+      "best_peak_rpm": 222.22222222222223,
+      "best_power": 2.548068654052015,
+      "best_cells": 44.0,
+      "const_x": 0.7559869111614074,
+      "const_x_out": 0.7560315344174307,
+      "const_power": 2.5649694087360855,
+      "const_cells": 18.0,
+      "gain": 0.1093478947971569,
+      "significant": true,
+      "const_power_to_match": 7.867792591966642,
+      "const_speed_to_match": 647.0466439309208,
+      "power_saving_at_matched_x": 0.6761393206204109,
+      "const_x_at_equal_peak": 0.7611165194146856,
+      "gain_at_equal_peak": 0.10421828654387866
+    },
+    {
+      "mean_rpm": 300.0,
+      "re_over_rec": 4.908376963350785,
+      "n_stops": 3,
+      "best_stop": 0.5,
+      "best_x": 0.9091538162024475,
+      "best_x_out": 0.9055032319172616,
+      "best_peak_rpm": 333.3333333333333,
+      "best_power": 3.7287816137086653,
+      "best_cells": 42.0,
+      "const_x": 0.7790701483011593,
+      "const_x_out": 0.7761106106604846,
+      "const_power": 3.7403703718872436,
+      "const_cells": 16.0,
+      "gain": 0.13008366790128822,
+      "significant": true,
+      "const_power_to_match": NaN,
+      "const_speed_to_match": NaN,
+      "power_saving_at_matched_x": null,
+      "const_x_at_equal_peak": 0.7857856404435101,
+      "gain_at_equal_peak": 0.12336817575893744
+    },
+    {
+      "mean_rpm": 500.0,
+      "re_over_rec": 8.18062827225131,
+      "n_stops": 1,
+      "best_stop": 0.5,
+      "best_x": 0.8977260016395863,
+      "best_x_out": 0.8915713855581308,
+      "best_peak_rpm": 555.5555555555555,
+      "best_power": 6.117043235027917,
+      "best_cells": 32.0,
+      "const_x": 0.8255830449310312,
+      "const_x_out": 0.8232047951629231,
+      "const_power": 6.107939525482774,
+      "const_cells": 14.0,
+      "gain": 0.07214295670855508,
+      "significant": true,
+      "const_power_to_match": NaN,
+      "const_speed_to_match": NaN,
+      "power_saving_at_matched_x": null,
+      "const_x_at_equal_peak": 0.8406016207322834,
+      "gain_at_equal_peak": 0.057124380907302874
+    }
+  ],
+  "crossover": {
+    "lowest_mean_with_gain": 200.0,
+    "highest_mean_without_gain": null
+  },
+  "path_dependence": {},
+  "screening": {
+    "n": 5,
+    "spearman_early_cells_vs_gain": 0.8207826816681233,
+    "spearman_final_cells_vs_gain": 0.15389675281277312,
+    "adds_cells_early": {
+      "n": 5,
+      "n_with_gain": 5,
+      "mean_gain": 0.10655050461518907
+    },
+    "no_cells_early": {
+      "n": 0,
+      "n_with_gain": 0,
+      "mean_gain": null
+    },
+    "best_stop_has_most_early_cells": {
+      "hits": 3,
+      "of": 3
+    }
+  }
+}

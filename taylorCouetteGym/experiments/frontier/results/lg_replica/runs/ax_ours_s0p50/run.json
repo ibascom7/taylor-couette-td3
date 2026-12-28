@@ -1,0 +1,28 @@
+{
+  "exp": "lg",
+  "nu_tag": "ax",
+  "geom": "ax",
+  "nu_f": 1.0,
+  "stop": 0.5,
+  "w_lo": 0.0,
+  "w_hi": 555.5555555555555,
+  "mean": 500.0,
+  "rep": 0,
+  "run_s": 4.5,
+  "period": 5.0,
+  "tag": "ax_ours_s0p50",
+  "label": "ours_s0p50",
+  "kind": "wave",
+  "lg": null,
+  "duty": 0.9,
+  "cfg": {
+    "episode": 320.0,
+    "warm": 0.0,
+    "run_s": 4.5,
+    "window": 130.0,
+    "write": 10.0,
+    "clock_t0": 30.0,
+    "e3_stop": 0.5,
+    "e5_switch": 60.0
+  }
+}

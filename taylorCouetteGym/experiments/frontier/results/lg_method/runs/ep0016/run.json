@@ -1,0 +1,24 @@
+{
+  "exp": "bo",
+  "nu_tag": "nu1",
+  "nu_f": 1.0,
+  "stop": 12.04,
+  "w_lo": 0.0,
+  "w_hi": 1671.206225680934,
+  "mean": 500.0,
+  "rep": 0,
+  "run_s": 5.14,
+  "period": 17.18,
+  "tag": "ep0016",
+  "kind": "wave",
+  "cfg": {
+    "episode": 130.0,
+    "warm": 60.0,
+    "run_s": 4.5,
+    "window": 26.0,
+    "write": 10.0,
+    "clock_t0": 30.0,
+    "e3_stop": 0.5,
+    "e5_switch": 60.0
+  }
+}

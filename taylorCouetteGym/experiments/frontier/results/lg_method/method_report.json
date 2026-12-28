@@ -1,0 +1,168 @@
+{
+  "conditions": "shortened LG replica: axis-side outlet, D 1e-9, mean 500 rpm, peak <= 2500 rpm",
+  "viscous_time_s": 0.3799536787498893,
+  "part_a": {
+    "state": {
+      "stopped": null,
+      "x0": 0.11938018164935289,
+      "sigma": 0.0005,
+      "cells0": 6.0,
+      "cells0_early": 6.0,
+      "kicks": [
+        {
+          "tag": "kick_1p5tnu",
+          "stop": 0.569930518124834,
+          "cells_before": 6.0,
+          "cells_peak_after": 6.0,
+          "adds_cells": false,
+          "merge_back_s": 0.0,
+          "still_elevated_at_end": false
+        },
+        {
+          "tag": "kick_3tnu",
+          "stop": 1.139861036249668,
+          "cells_before": 6.0,
+          "cells_peak_after": 10.0,
+          "adds_cells": true,
+          "merge_back_s": 67.47833243499602,
+          "still_elevated_at_end": true
+        }
+      ],
+      "t_m": 67.47833243499602,
+      "t_m_is_lower_bound": true,
+      "scan_burst": 8.0,
+      "scan": [
+        {
+          "stop": 0.19,
+          "x": 0.1240357751431132,
+          "cells": 6.0,
+          "ok": true
+        },
+        {
+          "stop": 0.38,
+          "x": 0.12985898791398945,
+          "cells": 6.0,
+          "ok": true
+        },
+        {
+          "stop": 0.57,
+          "x": 0.13260750184662778,
+          "cells": 6.0,
+          "ok": true
+        },
+        {
+          "stop": 0.76,
+          "x": 0.135380927080386,
+          "cells": 6.0,
+          "ok": true
+        },
+        {
+          "stop": 1.14,
+          "x": 0.14025416328996393,
+          "cells": 6.0,
+          "ok": true
+        },
+        {
+          "stop": 1.9,
+          "x": 0.1472149501522694,
+          "cells": 6.0,
+          "ok": true
+        }
+      ],
+      "s_star": 1.9,
+      "scan_gain": 0.02783476850291651,
+      "box": {
+        "tp": [
+          6.748,
+          12.0
+        ],
+        "tm": [
+          0.95,
+          3.8
+        ]
+      }
+    },
+    "winner": {
+      "t_plus": 6.748,
+      "t_minus": 3.724,
+      "x": 0.16934356096064293,
+      "n": 3,
+      "sd": 0.0013578369362537129,
+      "p_motor": 6.092311303745979,
+      "peak_rpm": 775.9336099585063,
+      "cells": 6.0,
+      "ep": 91
+    },
+    "runs": 35
+  },
+  "part_b": {
+    "runs": 73,
+    "n_ok": 73,
+    "gp_optimum": {
+      "t_plus": 7.72,
+      "t_minus": 25.999999999999996,
+      "x": 0.20997456051954114,
+      "sd": 0.003492498723760053
+    },
+    "best_observed": {
+      "ep": 64,
+      "t_plus": 7.86,
+      "t_minus": 25.034,
+      "x_budget": 0.24656586311817735,
+      "p_motor": 6.33163506178434,
+      "peak_rpm": 2092.4936386768445,
+      "cells": 6.0
+    },
+    "runs_to_within_2sigma_of_best": 62,
+    "references": {
+      "lg_opt_D20_T30": {
+        "t_plus": 6.0,
+        "t_minus": 24.0,
+        "x_budget": 0.18552206772484028,
+        "p_motor": 6.480203141514446,
+        "peak_rpm": 2500.0,
+        "cells": 6.0
+      },
+      "lg_min_D80_T5": {
+        "t_plus": 4.0,
+        "t_minus": 1.0,
+        "x_budget": 0.15065684893430373,
+        "p_motor": 6.111477896731921,
+        "peak_rpm": 625.0,
+        "cells": 6.0
+      },
+      "ours_4p5_0p5": {
+        "t_plus": 4.5,
+        "t_minus": 0.5,
+        "x_budget": 0.13598085170878035,
+        "p_motor": 6.117388909368167,
+        "peak_rpm": 555.5555555555555,
+        "cells": 6.0
+      }
+    }
+  },
+  "comparison": {
+    "winner_minus_audit_best": -0.07722230215753442,
+    "procedure_found_optimum": false,
+    "runs_procedure": 35,
+    "runs_audit_needed": 62,
+    "audit_best_inside_procedure_box": false,
+    "winner_minus_lg_opt_D20_T30": -0.016178506764197353,
+    "winner_minus_lg_min_D80_T5": 0.018686712026339203,
+    "winner_minus_ours_4p5_0p5": 0.03336270925186258,
+    "winner_beats_lg_optimum": false,
+    "audit_best_minus_constant": 0.12718568146882447,
+    "audit_best_minus_lg_opt_D20_T30": 0.06104379539333707,
+    "audit_best_minus_lg_min_D80_T5": 0.09590901418387363,
+    "audit_best_minus_ours_4p5_0p5": 0.110585011409397
+  },
+  "screen": {
+    "runs": 97,
+    "would_abandon": 68,
+    "baseline_cells_early": 6.0,
+    "best_abandoned_x": 0.24656586311817735,
+    "best_kept_x": 0.2244237900535655,
+    "abandons_a_schedule_within_3sigma_of_best": true,
+    "sim_time_saved_fraction": 0.3899574940523394
+  }
+}
