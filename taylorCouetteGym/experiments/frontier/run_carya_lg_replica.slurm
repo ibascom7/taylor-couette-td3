@@ -63,5 +63,7 @@ echo "=== LG CONDITIONS: host=$(hostname) cores=${SLURM_CPUS_PER_TASK:-?} work=$
     --work_root "$WORK_ROOT" \
     --results_dir experiments/frontier/results/lg_replica \
     --workers 10 \
+    --extra procedure_winner:6.75:3.72 \
+    --extra audit_best:7.86:25.03 \
     --resume
 echo "=== LG conditions done -> experiments/frontier/results/lg_replica ==="
