@@ -1,0 +1,860 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{subcaption}
+\usepackage[dvipsnames]{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{enumitem}
+
+% ---------------------------------------------------------------------------
+% Draft markers. Search the source for \needexp, \needana, \needcheck.
+%   \needexp   : needs a NEW simulation or training run
+%   \needana   : needs analysis of data that ALREADY EXISTS (no new CFD)
+%   \needcheck : verify a citation, number, or wording before submission
+% ---------------------------------------------------------------------------
+\newcommand{\needexp}[1]{\textcolor{red}{\textbf{(EXPERIMENT NEEDED:} #1\textbf{)}}}
+\newcommand{\needana}[1]{\textcolor{RoyalBlue}{\textbf{(ANALYSIS NEEDED:} #1\textbf{)}}}
+\newcommand{\needcheck}[1]{\textcolor{BurntOrange}{\textbf{(CHECK:} #1\textbf{)}}}
+\newcommand{\placeholderfig}[1]{\fbox{\parbox[c][4.5cm][c]{0.9\linewidth}{\centering\small #1}}}
+
+\newcommand{\Rey}{\mathrm{Re}}
+\newcommand{\Sc}{\mathrm{Sc}}
+
+\title{Finding the optimal rotation schedule for a catalytic-wall Taylor--Couette reactor:
+reinforcement-learning discovery, Bayesian refinement, and a vortex-number mechanism}
+% Earlier working title: "Deep reinforcement learning discovers transferable
+% control strategies for catalytic-wall Taylor-Couette reactors"
+
+\author{Isaiah N. Bascom\textsuperscript{1}, Min Wang\textsuperscript{1}, Yuhe Wang\textsuperscript{2}\\[4pt]
+\small \textsuperscript{1}Department of Mathematics, University of Houston\\
+\small \textsuperscript{2}Institute for Scientific Computation, Texas A\&M University}
+% \needcheck{author order and affiliations}
+
+\date{Draft, December 2026}
+
+\begin{document}
+\maketitle
+
+% ===========================================================================
+\begin{abstract}
+Modulating the rotation of the inner cylinder can raise conversion in
+catalytic-wall Taylor--Couette reactors without extra power, but the best
+modulation has so far been located only by coarse parameter sweeps. We present
+a simulation-based workflow for finding it, and we explain why the optimum
+works. A twin-delayed deep deterministic policy gradient (TD3) agent that
+observes only outlet conversion and elapsed time, and sets the burst and stop
+durations of a square-wave rotation schedule once per residence time, was
+trained on a reduced-height axisymmetric CFD model at a fixed mean speed. All
+five independently trained agents converged to the same strategy: high duty
+with brief full stops. A 220-simulation Bayesian optimization over the same
+waveform family confirmed and refined it. Stopping for about 0.5\,s every
+5\,s raised conversion from 0.36 to 0.41 at equal motor power, and the agents
+came within 0.01--0.02 of this optimum in the conversion--power objective.
+Targeted simulations trace the gain to vortex-number selection. Each restart
+from rest establishes eight Taylor cells instead of the four found under steady
+rotation, raising the wall reaction rate by about 15\%. Under steady rotation
+the extra cells merge back within 10--17\,s, so the stops must be full, brief,
+and frequent. On a reactor five times taller, the waveform found on the short
+reactor raised conversion from 0.79 to 0.91 at equal power and exceeded
+constant rotation at 500\,rpm while using 39\% less power
+\needexp{zero-shot transfer of the final TD3 policy to the tall reactor}.
+\needexp{application of the workflow to an exact replica of the
+L\'opez-Guajardo et al.\ reactor; one sentence on its outcome}. We condense
+these findings into a protocol that practitioners can apply to their own
+reactors, in which the mechanism sets the search bounds and supplies a fast
+screening signal.
+\end{abstract}
+
+\noindent\textbf{Keywords:} Taylor--Couette reactor; process intensification;
+deep reinforcement learning; Bayesian optimization; Taylor vortices;
+catalytic wall; flow control
+
+% ===========================================================================
+\section{Introduction}
+
+Since its introduction, Taylor--Couette flow has been a proving ground for
+fluid mechanics. Couette built the concentric-cylinder device as a viscometer
+and used it to give early evidence for the no-slip condition~\cite{couette1890etudes}.
+Taylor used the same geometry for the first successful prediction of a flow
+instability from the Navier--Stokes equations~\cite{taylor1923stability}. The
+flow's rich but reproducible sequence of states has earned it the name
+``the hydrogen atom of fluid dynamics''~\cite{fardin2014hydrogen,andereck1986flow,grossmann2016high}.
+The same properties make it attractive as a chemical reactor. Taylor vortices
+give narrow residence-time distributions and strong radial mixing at modest
+shear, and the reactor is used for crystallization, emulsion and
+polymerization chemistry, bioprocessing, and heterogeneous catalysis~\cite{schrimpf2021taylor}.
+
+In a catalytic-wall Taylor--Couette reactor the catalyst coats the outer
+cylinder, and the reaction rate is limited by how fast reactant reaches that
+wall. Spinning the inner cylinder faster strengthens the vortices that carry
+reactant to the wall, but power rises steeply with speed. L\'opez-Guajardo et
+al.~\cite{lopez2024process} showed that modulating the angular speed in time
+can beat constant rotation at the same mean speed, intensifying the process
+without new hardware. Their best schedule in a duty--period sweep was long
+idles with short, fast bursts: a 20\% duty cycle with a 30\,s period. They
+called for future work on finding truly optimal modulation.
+
+Finding that optimum is a control problem governed by partial differential
+equations, and every evaluation costs a transient CFD simulation. Two
+families of data-driven methods suit such problems. Deep reinforcement
+learning (DRL) has discovered active flow-control strategies directly from
+simulations~\cite{rabault2019artificial,garnier2021review}, including drag
+reduction in turbulent channel flow~\cite{lee2023turbulence} and enhanced heat
+transfer in turbulent convection~\cite{zhou2025deep}. It is increasingly
+studied for chemical process control~\cite{shin2019reinforcement,nian2020review}.
+Bayesian optimization (BO) with Gaussian-process surrogates~\cite{jones1998efficient,rasmussen2006gaussian}
+is the standard tool for expensive black-box optimization with few
+parameters, including reaction optimization~\cite{shields2021bayesian}. The two
+have complementary strengths. DRL needs no assumed form for the solution and
+can in principle learn feedback, while BO is far more sample-efficient once
+the search space is small and known.
+
+This paper has three aims. First, we combine DRL and BO into a workflow for
+finding the optimal rotation schedule of a catalytic-wall Taylor--Couette
+reactor, and we validate each against the other. Second, we identify the
+physical mechanism behind the optimum. Third, we turn the workflow and the
+mechanism into a protocol that a reactor operator can follow, in which the
+mechanism bounds and accelerates the search.
+
+Our contributions are:
+\begin{enumerate}[leftmargin=*,itemsep=2pt]
+\item A TD3 agent that observes only plant-measurable signals discovers, in
+five of five independent trainings, that the best schedule is high duty with
+brief full stops. This is the opposite corner of the duty--period plane from
+the previously reported optimum.
+\item A 220-evaluation Bayesian optimization over the same waveform family
+confirms the strategy, locates the optimum (stop $\approx 0.5$\,s every
+$\approx 5$\,s), measures the noise floor, and shows the agents reach within
+0.01--0.02 of the optimum.
+\item A mechanism: brief stops raise conversion by restarting the flow into a
+state with more Taylor cells (eight rather than four), which steady rotation
+erases within 10--17\,s. Conversion tracks the cell count during bursts.
+\item Transfer: the optimum found on a cheap reduced-height model carries over
+to a reactor five times taller
+\needexp{TD3 policy transfer; see Section~\ref{sec:transfer}}.
+\item A practitioner's protocol (Box~1) that combines the
+cheap-model search with mechanism-informed bounds and a cell-count screening
+signal. We apply it to the reactor of L\'opez-Guajardo et
+al.~\cite{lopez2024process} \needexp{Section~\ref{sec:lg}}.
+\end{enumerate}
+
+% ===========================================================================
+\section{Reactor model}
+\label{sec:model}
+
+\subsection{Geometry and operating conditions}
+
+The reactor is an annulus between an inner cylinder of radius
+$r_i = 25.4$\,mm and a stationary outer cylinder of radius $r_o = 31.75$\,mm,
+so the gap is $d = r_o - r_i = 6.35$\,mm and the radius ratio is
+$\eta = r_i/r_o = 0.8$ (Table~\ref{tab:params}). Feed enters through the top
+annulus with a fully developed axial profile at $Q = 100$\,mL/min and
+reactant concentration $c_0 = 50$\,mmol/m$^3$. It leaves through a side outlet
+at the base of the outer wall, modeled as a ring slit 0.42\,mm high. The
+catalyst coats the outer wall. The fluid is a silicone oil with
+$\rho = 930$\,kg/m$^3$ and $\nu = 1.075\times10^{-5}$\,m$^2$/s.
+
+We use two heights. The \emph{short reactor} ($H = 38.1$\,mm, aspect ratio
+$\Gamma = H/d = 6$, residence time $\tau = V/Q = 26$\,s) is the cheap model on
+which all training and optimization run. The \emph{tall reactor}
+($H = 190.5$\,mm, $\Gamma = 30$, $\tau = 130$\,s) matches the height of
+L\'opez-Guajardo et al.~\cite{lopez2024process} and serves as the expensive
+deployment target. The rotation Reynolds number is
+$\Rey = \Omega r_i d/\nu$. At the 300\,rpm mean speed used throughout,
+$\Rey \approx 470$, about $4.9$ times the onset of Taylor vortices
+($\Rey_c \approx 96$, i.e.\ 61\,rpm~\cite{lopez2024process})
+\needcheck{$\Rey_c$ for $\eta = 0.8$ with axial throughflow}. The axial
+Reynolds number is $\Rey_{ax} = 0.86$, so the throughflow barely perturbs the
+vortices.
+
+\begin{table}[t]
+\centering
+\caption{Reactor configurations. The exact replica of L\'opez-Guajardo et al.\ is introduced in Section~\ref{sec:lg}.}
+\label{tab:params}
+\small
+\begin{tabular}{lccc}
+\toprule
+ & Short (training) & Tall (transfer) & L\'opez-Guajardo replica \\
+\midrule
+$r_i$, $r_o$ [mm] & 25.4, 31.75 & 25.4, 31.75 & 25.4, 31.75 \\
+Height $H$ [mm], $\Gamma$ & 38.1, 6 & 190.5, 30 & 190.5, 30 \\
+Outlet & side ring slit & side ring slit & bottom annulus \needcheck{exact geometry from~\cite{lopez2024process}} \\
+Residence time $\tau$ [s] & 26 & 130 & 130 \\
+$\mathcal{D}$ [m$^2$/s], $\Sc = \nu/\mathcal{D}$ & $10^{-8}$, 1075 & $10^{-8}$, 1075 & $\approx 10^{-9}$, $\approx 10^4$ \\
+Mean speed $\bar\omega$ [rpm] & 300 & 300 & 500 \\
+Cells (axisymmetric wedge) & 3\,330 & 16\,650 & \needcheck{} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Governing equations}
+
+The flow is laminar (Taylor vortex flow), and we solve the incompressible
+Navier--Stokes equations without turbulence closure,
+\begin{align}
+\nabla\cdot\mathbf{u} &= 0, \\
+\frac{\partial\mathbf{u}}{\partial t} + \nabla\cdot(\mathbf{u}\mathbf{u}) &= -\frac{1}{\rho}\nabla p + \nu\nabla^2\mathbf{u},
+\end{align}
+together with advection--diffusion of the limiting reactant,
+\begin{equation}
+\frac{\partial c}{\partial t} + \nabla\cdot(\mathbf{u}c) = \mathcal{D}\nabla^2 c .
+\end{equation}
+The inner wall rotates with prescribed speed $\omega(t)$,
+$\mathbf{u} = \omega(t)\,r_i\,\mathbf{e}_\theta$. The outer wall and the bottom
+are no-slip. The catalytic outer wall is a perfect sink, $c = 0$
+(diffusion-limited reaction, Damk\"ohler number $\to\infty$). The inner wall
+and the bottom are impermeable to reactant ($\partial c/\partial n = 0$). The
+inlet carries $c = c_0$, and the outlet has zero-gradient conditions. We
+report conversion at the outlet,
+\begin{equation}
+X = 1 - \frac{\int_{\text{out}} c\,\mathbf{u}\cdot\mathbf{n}\,\mathrm{d}A}{c_0 Q},
+\end{equation}
+and, as a check independent of the outlet cells, the wall-budget conversion
+$X_w = \int_{\text{wall}} \mathcal{D}\,\partial c/\partial n\,\mathrm{d}A/(c_0 Q)$.
+
+\paragraph{Schmidt number.} The physical fluid has $\Sc \sim 10^4$, which puts
+the concentration boundary layer at the catalytic wall well below what a
+practical mesh resolves. We raise the diffusivity to give $\Sc = 1075$, for
+which the layer is about 90\,\textmu m thick at 300\,rpm and is resolved by
+about three cells (Section~\ref{sec:numerics}). Section~\ref{sec:lg} returns
+to $\Sc \approx 10^4$.
+
+\paragraph{Power.} Motor electrical power is computed from the commanded
+$\omega(t)$ with the drivetrain model of L\'opez-Guajardo et
+al.~\cite{lopez2024process}. The model includes rotor inertia, bearing dry
+friction, hydrodynamic drag fitted to the full machine, winding resistance and
+inductance, back-EMF, and 90\% controller efficiency with regenerative braking.
+We normalize by $P_{\max} = 31.94$\,W, the power at 2500\,rpm.
+
+\subsection{Rotation schedules}
+
+Every schedule is a square wave with a burst at speed $\omega_{hi}$ lasting
+$T_+$ and a stop at $\omega_{lo} = 0$ lasting $T_-$, joined by 0.05\,s linear
+ramps. The period is $T = T_+ + T_-$ and the duty is $D = T_+/T$. The mean
+speed over each decision block is held at $\bar\omega = 300$\,rpm by solving
+for $\omega_{hi}$ (approximately $\bar\omega/D$, computed exactly including
+ramps and partial periods). Every schedule therefore uses nearly the same power
+(3.7\,W), and comparisons are at equal power by construction. $T_- = 0$
+recovers constant rotation. We search $T_+\in[1,5]$\,s and $T_-\in[0,5]$\,s,
+which spans duty from 17\% to 100\% and contains a L\'opez-Guajardo-like
+corner (long stops, low duty). Fixing $\omega_{lo} = 0$ is justified by the
+stop-level experiment in Section~\ref{sec:mechanism}: partial stops lose most
+or all of the gain \needexp{optional: a TD3 run with $\omega_{lo}$ as a free third action, to show the agent also finds full stops without being told; skip if the stop-level experiment is judged sufficient}.
+
+\subsection{Numerics}
+\label{sec:numerics}
+
+All simulations use OpenFOAM v2506~\cite{weller1998openfoam} with the
+transient PIMPLE algorithm~\cite{issa1986solution} (two outer and two pressure
+correctors), second-order backward time integration, the LUST scheme for
+momentum convection, and bounded MUSCL for the reactant. The domain is a
+5$^\circ$ axisymmetric wedge with swirl. The short-reactor mesh has 37 radial
+by 90 axial cells. It is graded radially from 543\,\textmu m at the inner wall
+to 25\,\textmu m at the catalytic wall and has the same cell density as the
+mesh chosen by L\'opez-Guajardo et al.\ after their independence study.
+The time step is adaptive with maximum Courant number 1.8 for training and
+optimization, and 0.9 for the mechanism study (Section~\ref{sec:verification}).
+
+\paragraph{Interface to the learning methods.} Each simulation is wrapped as a
+Gymnasium environment~\cite{towers2024gymnasium}. A step advances the CFD by
+one decision block with the commanded $\omega(t)$ table and returns the block's
+conversion, power, and wall flux. Episodes start from a \emph{warmed} state, the
+steady flow under constant rotation at 300\,rpm (60\,s spin-up), rather than
+from rest. This represents a reactor already in continuous operation.
+
+% ===========================================================================
+\section{Methods}
+\label{sec:methods}
+
+\subsection{Objective}
+
+Both learning methods maximize the same per-block objective,
+\begin{equation}
+r_k = X_k - \frac{P_k}{P_{\max}},
+\label{eq:reward}
+\end{equation}
+where $X_k$ is the mean outlet conversion and $P_k$ the mean motor power over
+block $k$. One block lasts one residence time (26\,s on the short reactor). A
+change in the schedule then registers in the outlet conversion within the same
+block, and the agent observes the effect of its own action. Because the mean
+speed is fixed, $P_k$ varies only slightly between schedules, and
+\eqref{eq:reward} mainly rewards conversion. A schedule's sustained value is
+the reward of the last block of a 130\,s (five-block) episode from the warmed
+state, $r_5$, measured over $t\in[104,130]$\,s.
+
+\subsection{Discovery: reinforcement learning}
+
+We use TD3~\cite{fujimoto2018addressing}, an off-policy actor--critic method
+for continuous actions that uses clipped double-$Q$ targets, target-policy
+smoothing, and delayed actor updates.
+
+\paragraph{State and action.} The agent observes
+$s_k = (X_{k-1},\, t_k/\tau)$: the conversion of the previous block and the
+elapsed time in residence times. Both are measurable on a real plant; the wall
+flux is not, and we deliberately withhold it. The action $a_k=(T_+,T_-)$ fixes
+the schedule for block $k$, and the waveform restarts with a burst at each
+block boundary.
+
+\paragraph{Training.} Each training uses 44 simulations running in parallel
+and sharing one replay buffer. Episode lengths are drawn uniformly from
+3 to 7 blocks (mean 130\,s). Because the reactor operates continuously,
+episodes end by truncation, and targets bootstrap through the truncation
+boundary~\cite{pardo2018time}. The first 1000 transitions (about 200 episodes)
+use uniformly random actions, each held for two consecutive blocks so the
+buffer sees sustained schedules. Later actions add Gaussian exploration noise
+($\sigma = 0.1$ in normalized units). Rewards in the buffer are centered by the
+constant 0.239, which leaves the optimal policy unchanged. Networks have two
+hidden layers (400 and 300 units). We use the TD3 defaults for discount
+($\gamma = 0.99$), target smoothing (0.005), policy noise (0.2, clipped at 0.5),
+and actor delay (2). Each environment step performs 64 gradient updates with
+batch size 64; this high update-to-data ratio was needed for the critic to
+learn from a few hundred episodes \needcheck{learning rates; cite or briefly
+describe the surrogate study that selected UTD=64}. We trained five seeds of
+about 310 episodes each, roughly one day per seed on a 48-core node.
+
+\paragraph{Evaluation.} Each trained actor is run deterministically (no
+exploration noise) for a 130\,s episode from the warmed state and scored by
+$r_5$.
+
+\subsection{Refinement: Bayesian optimization}
+
+To check what the agents found, we searched the same family of \emph{fixed}
+schedules, with $(T_+,T_-)$ held for the whole episode, under the same objective
+$r_5$. The surrogate is a Gaussian process~\cite{rasmussen2006gaussian} with a
+Mat\'ern-5/2 kernel and separate length scales for each input. New points are
+chosen by expected improvement~\cite{jones1998efficient}, asynchronously over
+44 parallel simulations, with pending points imputed at their posterior mean
+(``Kriging believer''~\cite{ginsbourger2010kriging}). The budget was 44
+space-filling initial points (including six anchors: constant rotation, a
+L\'opez-Guajardo-like point, and four earlier grid points), 170 BO points, and
+three replicates of each of the top three points. The replicates perturb the
+mean speed by $\pm0.5$\,rpm to expose any run-to-run variability. The
+220 evaluations took about one day on 44 cores, roughly one seed's worth of RL
+compute.
+
+\subsection{Mechanism diagnostics}
+
+To identify the mechanism we ran 44 targeted simulations of fixed schedules
+with a burst of 4.5\,s (Courant number 0.9; conversion from the wall budget):
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+\item \textbf{Stop-length scan}: $T_-$ from 0.1 to 2\,s, at three viscosities
+($0.7\nu$, $\nu$, $2\nu$) with $\mathcal{D}$ fixed.
+\item \textbf{Stop level}: $T_- = 0.5$\,s with the cylinder slowed to
+$\omega_{lo} = 30, 60, 100, 150$\,rpm instead of stopped.
+\item \textbf{Hold and kick}: pulse until 60\,s and then rotate steadily
+(hold), or rotate steadily with a single stop at 60\,s (kick).
+\end{itemize}
+The number of Taylor cells is counted from sign changes of the radial velocity
+along the mid-gap line during bursts. We also record the decay of the swirl
+and of the secondary-flow energy during stops.
+
+% ===========================================================================
+\section{Results}
+\label{sec:results}
+
+\subsection{Reinforcement learning discovers brief full stops}
+
+All five agents rose out of the random-action phase and none collapsed to
+constant rotation (Fig.~\ref{fig:rl}a). Their deterministic schedules all fell
+in one family (Fig.~\ref{fig:rl}b): duty 0.87--0.98, stops of 0.09--0.45\,s,
+periods of 1.2--5.4\,s, and bursts at 303--352\,rpm. Nothing in the action
+space favored this corner. The same box allows long idles at duty as low as
+17\%, the region of the previously reported optimum~\cite{lopez2024process}.
+Deterministic scores were $r_5 = 0.273$--$0.284$ (mean 0.280), all
+0.029--0.040 above constant rotation at the same mean speed ($r_5 = 0.244$).
+In the final block the agents diverged somewhat (one seed drifted to 0.9\,s
+stops), which we attribute to the scarcity of long-horizon episodes in
+training.
+
+The learned actions depend on elapsed time but hardly at all on the observed
+conversion. The agents learned open-loop schedules rather than feedback laws
+\needana{policy maps of the five duty\_v3 actors over $(X, t/\tau)$; this was
+shown for an earlier configuration, confirm for the final one}. This is
+expected in steady operation: if nothing disturbs the reactor, the best policy
+is a fixed periodic schedule, and feedback has nothing to correct.
+
+\begin{figure}[t]
+\centering
+\begin{subfigure}{0.49\textwidth}
+\includegraphics[width=\linewidth]{../../taylorCouetteGym/experiments/modulation_rl/results/td3/duty_v3_learning_curves.png}
+\caption{Training returns, five seeds}
+\end{subfigure}\hfill
+\begin{subfigure}{0.49\textwidth}
+\includegraphics[width=\linewidth]{../poster_2026-10-02/fig4_learned_waveform.png}
+\caption{Learned schedule (seed 2)}
+\end{subfigure}
+\caption{TD3 discovers brief full stops at high duty. (a) Learning curves; the
+horizontal line marks constant rotation \needcheck{the existing figure's
+``champion $\times 5$'' reference overstates the reachable 5-block return;
+regenerate with the corrected reference}. (b) The deterministic schedule of one
+trained agent \needana{overlay all five seeds' schedules in one panel}.}
+\label{fig:rl}
+\end{figure}
+
+\subsection{Bayesian optimization confirms and refines the strategy}
+
+The GP posterior over $(T_+,T_-)$ (Fig.~\ref{fig:bo}a) has a single ridge at
+$T_- \approx 0.5$\,s. Its maximum is at $T_+ = 4.6$\,s, $T_- = 0.5$\,s ($D = 0.90$,
+$T = 5.1$\,s, $\omega_{hi} \approx 332$\,rpm), with posterior mean
+$r_5 = 0.293 \pm 0.001$. The best observed evaluation reached 0.298 (conversion
+0.415). Replicate spread is $\sigma = 0.0017$ and block-to-block flutter is
+0.0023, so differences below about 0.005 are not meaningful. At every burst
+length, $r_5$ peaks at a stop of about 0.5\,s (0.25\,s for the shortest bursts)
+and then falls steadily with longer stops (Fig.~\ref{fig:bo}b). The fitted length
+scales are about 5\,s in $T_+$ and 0.4\,s in $T_-$, so the stop length matters
+far more than the burst length. For stops longer than 2.5--3.5\,s pulsing is
+\emph{worse} than constant rotation. The L\'opez-Guajardo-like corner
+($D = 0.2$, $T = 5$\,s) scored 0.224, below constant rotation.
+
+The agents' schedules sit 0.011--0.022 below the optimum, which is 5--10 times
+the replicate noise. Reinforcement learning therefore identified the right
+family from scratch but did not refine it as precisely as a dedicated
+optimizer. The mechanism (Section~\ref{sec:mechanism}) explains the gap: the
+agents stopped for 0.1--0.4\,s, mostly inside a six-cell window, while the BO
+optimum lies in the eight-cell window \needana{overlay the five agents' stop
+lengths and burst cell counts on the stop-length curve of
+Fig.~\ref{fig:mech}b}.
+
+Table~\ref{tab:cost} compares the two methods. Once the family is known, BO is
+the cheaper and more precise tool. Reinforcement learning's contribution was
+to identify the family without being told its shape. It also tested a
+strictly larger class of policies, time-varying and conversion-dependent, and
+showed that none of that freedom was needed in steady operation.
+
+\begin{table}[t]
+\centering
+\caption{Discovery versus refinement on the short reactor (warmed, 130\,s episodes, $\bar\omega = 300$\,rpm).}
+\label{tab:cost}
+\small
+\begin{tabular}{lccc}
+\toprule
+ & Episodes & Best $r_5$ & Assumes schedule family? \\
+\midrule
+Constant 300\,rpm & -- & 0.244 & -- \\
+TD3, five seeds (deterministic eval) & $\approx 1\,550$ & 0.273--0.284 & square wave, $\omega_{lo}=0$; time-varying allowed \\
+Bayesian optimization & 220 & 0.293 (GP) / 0.298 (obs.) & square wave, $\omega_{lo}=0$, fixed in time \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{subfigure}{0.49\textwidth}
+\includegraphics[width=\linewidth]{../../taylorCouetteGym/experiments/endgame/results/A/A_surface.png}
+\caption{GP posterior over $(T_+,T_-)$}
+\end{subfigure}\hfill
+\begin{subfigure}{0.49\textwidth}
+\includegraphics[width=\linewidth]{../poster_2026-10-02/fig2_stop_length.png}
+\caption{Score versus stop length}
+\end{subfigure}
+\caption{Bayesian optimization over 220 fixed schedules. (a) Posterior mean of
+$r_5$ with sampled points; the optimum is a ridge at $T_-\approx 0.5$\,s.
+(b) Score against stop length; long stops lose to constant rotation.
+\needcheck{regenerate both panels without development labels}.}
+\label{fig:bo}
+\end{figure}
+
+\subsection{Mechanism: restarts select more Taylor cells}
+\label{sec:mechanism}
+
+\paragraph{Conversion follows the cell count.} Under steady rotation at 300\,rpm
+the short reactor holds four Taylor cells, each about $1.5d$ tall
+(Fig.~\ref{fig:mech}a, top). In the middle of a burst after a 0.4--0.6\,s stop
+it holds eight cells, each about $0.75d$ tall (Fig.~\ref{fig:mech}a, bottom).
+Across the stop-length scan, conversion is close to a step function of the
+burst-time cell count (Fig.~\ref{fig:mech}b): 0.345 with four cells (steady),
+0.361--0.369 with six, and 0.384--0.386 with eight (stops of 0.4--0.6\,s). The
+abrupt loss at a 0.7\,s stop, a ``cliff'' in the BO surface, is the flow
+landing in six cells instead of eight. Each additional pair of cells adds
+roughly 0.02 to conversion. Within one cell count, longer stops cost a little
+(eight cells after 0.85--1.2\,s stops give 0.370 rather than 0.385) because the
+wall reacts less while the cylinder is stopped
+\needana{fit $X$ against cell count and stop length across all 44 runs and
+report the coefficients; a two-term fit appears adequate}.
+
+\paragraph{The gain is a sustained plateau, not a restart spike.} Within one
+cycle, the cell count jumps after each restart and settles at eight, and the
+wall reaction rate stays about 13--15\% above steady rotation for the whole
+burst (Fig.~\ref{fig:mech}c). Splitting the gain over steady rotation, $+0.077$
+comes from the elevated rate during bursts, only $+0.001$ from the transient
+just after the restart, and $-0.022$ is lost while stopped (sum 0.056 against a
+measured 0.054). A ``surface renewal'' picture, in which each restart clears a
+depleted wall layer~\cite{higbie1935rate,danckwerts1951significance}, would put
+the gain in the restart transient; the data do not support it.
+
+\paragraph{Steady rotation erases the extra cells.} When pulsing stops (hold) or
+after a single stop (kick), the extra cells merge back, 8 to 6 to 4, within
+10--17\,s, and conversion returns to the steady value (Fig.~\ref{fig:mech}d). The
+stops therefore have to repeat faster than the cells coarsen. This is why
+periods of about 5\,s win, and why long bursts between stops lose the benefit.
+
+\paragraph{The stop must be full.} Slowing to 30\,rpm for 0.5\,s instead of
+stopping gives eight cells and the same gain (0.383). At 60\,rpm, near vortex
+onset, the flow restarts into six cells (0.366). At 100\,rpm the gain is gone
+(0.343), and at 150\,rpm the flow keeps four cells and does worse than constant
+rotation (0.323). The vortices must decay to about 1\% of their
+secondary-flow energy before the restart can select a new pattern. A low
+residual energy is necessary but not sufficient, however: some long stops
+(0.7\,s and 2.0\,s at nominal viscosity) leave little residual energy and still
+restart into six cells.
+
+\paragraph{No single clock sets the optimal stop.} The swirl decays on the
+viscous time scale of the gap ($d^2/\pi^2\nu \approx 0.38$\,s; measured 0.30\,s,
+scaling as $1/\nu$). One might expect the best stop to scale with it. It does
+not: at $0.7\nu$ steady rotation still gives four cells but every stop gives
+six, and the best stop is the shortest one tested. At $2\nu$ steady rotation
+already gives six cells and the gain is at most 0.013. The optimum jumps
+between discrete cell-number states rather than drifting with a time scale.
+This is consistent with the well-known multiplicity of Taylor-vortex states in
+short annuli, where several cell numbers are stable at the same Reynolds number
+and the initial condition selects among them~\cite{coles1965transition,benjamin1982notes},
+and with observations that sudden starts produce more, narrower cells than
+slow ramps~\cite{burkhalter1974steady} \needcheck{confirm what Burkhalter \&
+Koschmieder report}. The coarsening of the squeezed eight-cell state toward
+four is presumably governed by the band of stable axial
+wavelengths~\cite{eckhaus1965studies}. In units of the gap, the 4-, 6-, and 8-cell states have axial wavenumbers
+$kd \approx 2.1$, $3.1$, and $4.2$. Six cells sits at the critical wavenumber of
+Taylor's instability ($k_c d \approx 3.1$), four cells is stretched well below
+it, and eight cells is compressed well above it
+\needana{compare these wavenumbers with the Eckhaus-stable band for
+$\eta=0.8$, $\Rey/\Rey_c\approx 4.9$ from the literature (with end walls,
+$\Gamma=6$); state whether 8 cells lies outside it, which would explain why it
+coarsens}.
+
+\paragraph{Why more cells react faster.} Each boundary between cells where flow
+is directed toward the outer wall is a jet that impinges on the catalyst. More
+cells give more impingement regions per unit height
+\needana{plot wall flux along the height for the 4- and 8-cell states from the
+saved fields; check that flux peaks coincide with the outward jets and that
+the flux per jet is roughly constant}.
+
+\begin{figure}[p]
+\centering
+\begin{subfigure}{\textwidth}
+\includegraphics[width=\linewidth]{../gcurs_talk_2026-10/figures/s_cells_snapshot.png}
+\caption{Radial velocity and streamlines: steady (4 cells) and mid-burst (8 cells)}
+\end{subfigure}\\[4pt]
+\begin{subfigure}{0.49\textwidth}
+\includegraphics[width=\linewidth]{../gcurs_talk_2026-10/figures/s_stop_curve_cells.png}
+\caption{Conversion versus stop length, labeled by cell count}
+\end{subfigure}\hfill
+\begin{subfigure}{0.49\textwidth}
+\includegraphics[width=\linewidth]{../gcurs_talk_2026-10/figures/s_one_cycle.png}
+\caption{One cycle: cell count and wall reaction rate}
+\end{subfigure}\\[4pt]
+\begin{subfigure}{0.49\textwidth}
+\includegraphics[width=\linewidth]{../gcurs_talk_2026-10/figures/s_hold_kick.png}
+\caption{Hold and kick: extra cells merge in 10--17\,s}
+\end{subfigure}\hfill
+\begin{subfigure}{0.49\textwidth}
+\includegraphics[width=\linewidth]{../gcurs_talk_2026-10/figures/s_stop_level.png}
+\caption{Stop level: the stop must be (nearly) full}
+\end{subfigure}
+\caption{Mechanism on the short reactor ($\bar\omega = 300$\,rpm, burst 4.5\,s,
+Courant number 0.9, wall-budget conversion). \needcheck{regenerate panels from
+the talk figures in paper style}.}
+\label{fig:mech}
+\end{figure}
+
+\subsection{Transfer to a reactor five times taller}
+\label{sec:transfer}
+
+Simulating the tall reactor ($\Gamma = 30$, $\tau = 130$\,s) costs about 22
+core-hours per 300\,s episode, roughly 100 times a short-reactor episode,
+which makes training or optimization there expensive. We therefore test
+whether the optimum found on the short reactor carries over. All runs start
+from rest and last 300\,s, and we report conversion over the final 10\,s
+(Table~\ref{tab:transfer}, Fig.~\ref{fig:transfer}).
+
+The BO optimum, applied unchanged ($D = 0.90$, $T = 5$\,s), raised conversion
+from 0.787 (constant 300\,rpm) to 0.909 at the same 3.7\,W. That removes 57\%
+of the unconverted reactant. It also beat constant rotation at 500\,rpm (0.832)
+while using 39\% less power (3.7 versus 6.1\,W). A second high-duty schedule
+($D = 0.80$, $T = 2.5$\,s) reached 0.896. The L\'opez-Guajardo optimum, run in
+our model at their mean speed of 500\,rpm, gave 0.758: below constant rotation
+at the same mean speed, and at slightly higher power (6.4\,W).
+
+\needexp{Run the final TD3 policy (one duty\_v3 seed, deterministic, elapsed-time
+input stretched to the tall reactor's residence time) on the tall reactor for
+300\,s; about 22\,h on one core. Report its conversion and power against the
+0.909 of the static optimum. An earlier agent configuration transferred to
+0.902, statistically tied with the static optimum; expect similar.}
+
+\needexp{Measure the cell count on the tall reactor during bursts versus steady
+rotation. The saved fields are 10\,s apart, an exact multiple of the 5\,s
+period, so every snapshot falls at the same cycle phase. Restart from 290\,s
+and write fields every 0.5\,s for two cycles (about 1--2 core-hours). This
+supports the claim that the same mechanism operates in the tall reactor.}
+
+\needana{Find the constant speed whose conversion on the tall reactor equals
+0.909, by interpolation if the existing constant-speed sweep brackets it
+(otherwise \needexp{one or two constant runs at higher speed}). This turns the
+39\% figure into a power saving at matched conversion.}
+
+\begin{table}[t]
+\centering
+\caption{Tall reactor ($\Gamma=30$), 300\,s from rest, conversion over the last 10\,s.}
+\label{tab:transfer}
+\small
+\begin{tabular}{lccc}
+\toprule
+Schedule & Mean speed [rpm] & Conversion & Power [W] \\
+\midrule
+Constant & 300 & 0.787 & 3.7 \\
+Constant & 500 & 0.832 & 6.1 \\
+BO optimum ($D=0.90$, $T=5$\,s), applied unchanged & 300 & \textbf{0.909} & 3.7 \\
+High duty ($D=0.80$, $T=2.5$\,s) & 300 & 0.896 & 3.7 \\
+L\'opez-Guajardo optimum ($D=0.20$, $T=30$\,s) & 500 & 0.758 & 6.4 \\
+L\'opez-Guajardo local minimum ($D=0.80$, $T=5$\,s) & 500 & 0.886 & 6.1 \needcheck{} \\
+TD3 policy, zero-shot & 300 & \needexp{} & \needexp{} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.75\linewidth]{../poster_2026-10-02/fig1_conversion_vs_power.png}
+\caption{Conversion versus motor power on the tall reactor. \needexp{replace the
+RL marker (earlier agent configuration) with the final TD3 policy once its
+transfer run is done}.}
+\label{fig:transfer}
+\end{figure}
+
+\subsection{Application to the L\'opez-Guajardo reactor}
+\label{sec:lg}
+
+The optimum we find, high duty with sub-second stops, lies in the region that
+L\'opez-Guajardo et al.\ found \emph{worst} in their duty--period map, and
+their optimum loses to constant rotation in our model. Our model differs from
+theirs in height, outlet placement, and Schmidt number. We have ruled out two of
+these directly. At their height ($\Gamma=30$) and at their Schmidt number
+($\Sc\approx 10^4$), their optimum still ranked last among the schedules we
+tested (Table~\ref{tab:lg_sc}). The ranking is also unchanged when conversion is
+averaged over the whole run from start-up, as in their protocol, instead of
+over the final window. The remaining structural difference is the outlet: their
+reactor drains through the bottom annulus, ours through a side slit.
+
+\begin{table}[t]
+\centering
+\caption{Tall reactor, side outlet, $\bar\omega=500$\,rpm, 300\,s from rest. Conversion averaged over the whole run / over the last 130\,s.}
+\label{tab:lg_sc}
+\small
+\begin{tabular}{lcc}
+\toprule
+Schedule & $\Sc = 1075$ & $\Sc \approx 10^4$ \\
+\midrule
+Constant 500\,rpm & 0.767 / 0.827 & 0.322 / 0.363 \\
+L\'opez-Guajardo local min.\ ($D=0.8$, $T=5$\,s) & 0.789 / 0.878 & 0.368 / 0.456 \\
+L\'opez-Guajardo optimum ($D=0.2$, $T=30$\,s) & 0.677 / 0.757 & 0.239 / 0.294 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+To compare directly with their study and to demonstrate the workflow on a
+second reactor, we build an exact replica of their configuration
+(Table~\ref{tab:params}, right column) and apply the protocol of
+Box~1.
+
+\needexp{Build the replica: bottom-annulus outlet, $\Sc\approx10^4$,
+$\bar\omega = 500$\,rpm, their mesh density. Validate it by reproducing their
+published constant-rotation and optimum conversions
+(about 0.43 and 0.57 \needcheck{values from~\cite{lopez2024process}}) with
+their scoring protocol. About 4 days including the build. If validation fails,
+report the discrepancy and stop here.}
+
+\needexp{If the replica validates: Bayesian optimization over
+$(T_+,T_-)$ with a box wide enough to contain their optimum
+($T_-$ up to at least 24\,s, $T$ up to at least 30\,s), seeded with their
+optimum, their local minimum, constant rotation, and the short-reactor
+optimum rescaled to 500\,rpm. About 50--70 evaluations, 2\,000--3\,000
+core-hours, about a week on 44 cores.}
+
+\needexp{Run the transferred TD3 policy on the replica as well, for
+completeness (one run).}
+
+Depending on the outcome, this section will report one of three findings:
+(i) their optimum is recovered, and the difference from our reactor comes from
+outlet placement; (ii) BO finds a better schedule in their reactor, answering
+their call for a true optimum; or (iii) BO finds a high-duty, brief-stop
+optimum as in our reactor, so the strategy holds across configurations.
+
+% ===========================================================================
+\section{Verification}
+\label{sec:verification}
+
+\paragraph{Grid and time step.} We repeated short-reactor runs on a
+self-similar family of three meshes (1\,664, 3\,330, and 6\,604 cells, with
+wall cells of 35, 25, and 18\,\textmu m) and at two Courant numbers.
+Wall-budget conversion under constant rotation was 0.320, 0.323, and 0.331
+(150\,s from rest), so the interior solution is converged to about 0.01. The
+gain of the optimum over constant rotation was $+0.049$, $+0.050$, and
+$+0.064$ across these meshes and time steps, and the L\'opez-Guajardo schedule
+lost to constant 500\,rpm on every mesh ($-0.085$ to $-0.126$). In the
+mechanism study, all three meshes show four cells under steady rotation, six
+after 0.2--0.3\,s stops, and eight after 0.5--0.6\,s stops, with gains of
+$+0.054$, $+0.039$, and $+0.056$. The edges of the cell-number windows shift by
+0.1--0.3\,s between meshes, so we quote the optimal stop only as ``about
+0.5\,s''. The reactant mass balance closes to 0.3\%.
+\needana{formal grid convergence index~\cite{celik2008procedure} on the three
+meshes, using wall-budget conversion}.
+
+\paragraph{Outlet artifact.} At the production Courant number of 1.8, a
+spurious axial jet forms in the single cell row of the side outlet. It raises
+the outlet conversion by about 0.04 under constant rotation and by about 0.025
+for the optimum, without changing any ranking. Halving the time step removes
+it. The mechanism study used the smaller step and the wall-budget conversion.
+\needexp{Re-score or re-run the headline numbers (constant, BO optimum, TD3
+evaluations on the short reactor; constant 300/500 and the optimum on the tall
+reactor) at Courant number 0.9, or report wall-budget conversion throughout,
+so that every table uses artifact-free numbers. The BO and RL rankings are
+expected to stand.}
+
+\paragraph{Resolution at high Schmidt number.} At $\Sc\approx10^4$ the
+concentration layer during fast bursts is thinner than one cell at the mesh
+density used here and by L\'opez-Guajardo et al. Conversion at that Schmidt
+number is therefore not mesh-converged, in either study. An earlier
+radial-refinement study showed conversion still rising with refinement. Results
+at $\Sc\approx10^4$ (Table~\ref{tab:lg_sc}, Section~\ref{sec:lg}) are
+comparisons between models, not converged predictions.
+
+% ===========================================================================
+\section{A protocol for practitioners}
+\label{sec:protocol}
+
+Box~1 condenses the workflow for an operator who wants the best
+rotation schedule for their own catalytic-wall Taylor--Couette reactor. Most
+of the expensive work in this study went into discovering the schedule family
+and its mechanism. A practitioner can start from them.
+
+\begin{figure}[t]
+\centering
+\fbox{\begin{minipage}{0.95\linewidth}
+\small
+\textbf{Box 1. Finding the optimal rotation schedule for a catalytic-wall Taylor--Couette reactor.}
+\begin{enumerate}[leftmargin=*,itemsep=3pt]
+\item \textbf{Fix the comparison.} Choose the mean speed, so that schedules compete
+at equal power, and score conversion over one residence time after the reactor
+has reached periodic operation.
+\item \textbf{Start from the brief-full-stop family.} Square wave with
+$\omega_{lo}=0$ (or below vortex onset, $\Rey < \Rey_c$), high duty, and the burst
+speed set by the mean. Include constant rotation as a reference.
+\item \textbf{Bound the search with the mechanism (a few cheap runs).}
+(a) Stop length: start at a few viscous decay times of the gap,
+$d^2/\pi^2\nu$, and scan $T_-$ up to about $5\,d^2/\pi^2\nu$.
+(b) Period: run one ``kick'' (steady, one stop, steady) and measure how fast
+the extra cells merge back; keep $T$ well below that time.
+(c) Screening: count Taylor cells during bursts (sign changes of the radial
+velocity at mid-gap in simulation; visible vortex bands in a transparent
+reactor). Candidates that add no cells over steady rotation can be discarded
+after one or two cycles, without waiting a residence time for conversion
+\needexp{validate the cell-count screen: show that ranking the 220 BO schedules
+by burst-time cell count recovers the optimum}.
+\item \textbf{Refine with Bayesian optimization} over $(T_+,T_-)$ inside the
+bounds, with replicates of the best points to measure the noise floor. On a
+cheap model this took 220 evaluations to map the full surface; locating the
+optimum inside mechanism-informed bounds should take far fewer
+\needana{retrospective test: rerun the BO selection on the existing 220
+evaluations restricted to the step-3 bounds, and report how many evaluations
+reach within the noise of the optimum}.
+\item \textbf{Use a cheap model, then transfer.} A reduced-height axisymmetric
+model with a resolved catalytic-wall layer ranks schedules correctly for the
+full-height reactor in our tests (Section~\ref{sec:transfer}); confirm the
+winner with one or two runs on the target.
+\item \textbf{Use reinforcement learning when the family is unknown or conditions
+change.} If the reactor, objective, or constraints differ enough that the
+brief-stop family may not apply, train an agent with a general schedule
+parameterization to discover the family first, as in this study. If the feed,
+temperature, or fluid drift during operation, a feedback policy can adapt
+where a fixed schedule cannot.
+\item \textbf{Check the drive.} The schedules assume the cylinder stops and
+restarts within about 0.05\,s. A drive that needs longer may miss the
+optimal cell-number window; measure the real stop and restart times and include
+them in the schedule.
+\end{enumerate}
+\end{minipage}}
+\end{figure}
+
+% ===========================================================================
+\section{Discussion}
+\label{sec:discussion}
+
+\paragraph{What reinforcement learning contributed.} In steady operation the
+optimal control turned out to be a fixed, two-parameter periodic schedule, so
+Bayesian optimization reaches it with fewer simulations and greater precision.
+The agents nonetheless did two things the optimizer could not. They found the
+schedule family without an assumed shape, in the corner of the duty--period
+plane opposite to the previously reported optimum. They also searched a larger
+class of time-varying policies conditioned on the observed conversion, and the
+fact that all five converged to effectively fixed schedules is evidence that
+feedback brings nothing in steady operation. The natural next step is a
+reactor with disturbances, such as feed-rate changes, fluid drift, or sensor
+noise, where a fixed schedule cannot be optimal and feedback should pay off.
+
+\paragraph{Relation to L\'opez-Guajardo et al.} Our results agree with their
+central claim: modulated rotation beats constant rotation at the same mean speed,
+in every configuration we tested. They disagree about which modulation is best.
+We have excluded reactor height, Schmidt number, and the averaging window as
+causes. Outlet placement and wall-layer resolution remain
+\needexp{Section~\ref{sec:lg} resolves the outlet question}. In our model the
+mechanism suggests why their schedule loses. The extra cells raise the wall
+reaction only during bursts, and the wall reacts less while the cylinder is
+stopped. Their schedule is stopped 80\% of the time, so the loss during stops
+dominates; in the BO surface, score falls steadily with stop length for exactly
+this reason. Their 2500\,rpm bursts also lie far above the speeds studied here
+($\Rey/\Rey_c\approx 40$), in a regime where the axisymmetric model is least
+reliable \needana{cell count and wall flux during the 2500\,rpm bursts of the
+existing tall-reactor runs, to check this explanation}.
+
+\paragraph{Limitations.}
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+\item \textbf{Axisymmetry.} At $\Rey/\Rey_c\approx 5$ the real flow is likely
+wavy and three-dimensional~\cite{andereck1986flow}. Cell-number selection after
+a restart, and the coarsening time, may differ in three dimensions. The
+mechanism is established for the axisymmetric model and is a hypothesis for
+the real reactor \needexp{optional: a short 3D check of steady versus pulsed
+cell counts on the full annulus; expensive}.
+\item \textbf{Schmidt number.} Training used $\Sc = 1075$ to resolve the wall
+layer; physical fluids sit near $10^4$.
+\item \textbf{Outlet.} The side outlet is modeled as an axisymmetric ring slit,
+whereas a real reactor may have discrete ports \needcheck{actual outlet
+geometry of the physical reactor}.
+\item \textbf{Drive.} Stops and restarts are assumed to take 0.05\,s. The wear
+from a stop every 5\,s is not assessed.
+\item \textbf{Steady operation only.} No disturbances were modeled.
+\end{itemize}
+
+% ===========================================================================
+\section{Conclusions}
+
+For a catalytic-wall Taylor--Couette reactor at fixed mean speed, the optimal
+rotation schedule is high duty with brief full stops: stop for about half a
+second every few seconds. A reinforcement-learning agent that saw only outlet
+conversion and elapsed time found this strategy without being told its shape,
+in five of five trainings. Bayesian optimization confirmed it and pinned it
+down, and it carried over from a cheap reduced-height model to a reactor five
+times taller \needexp{TD3 policy transfer}, where it raised conversion from
+0.79 to 0.91 at equal power. The stops work by restarting the flow into a
+state with more Taylor cells, which carries more reactant to the catalytic
+wall, and they must repeat because steady rotation merges the extra cells back
+within seconds. These findings give operators a short procedure (Box~1):
+start from the brief-stop family, bound the search using the mechanism, refine
+with a few dozen evaluations, and keep reinforcement learning for reactors
+whose operating conditions change. Changing only the control schedule, not
+the hardware, is a low-cost route to process intensification
+\needexp{Section~\ref{sec:lg}: whether the same holds in the
+L\'opez-Guajardo reactor}.
+
+\section*{Data and code availability}
+\needcheck{repository link, environment code, trained policies, BO
+evaluations, and case files}
+
+\section*{Acknowledgments}
+This work was supported by Dr.\ Min Wang's research funding. Computations used
+the Carya cluster at the University of Houston. \needcheck{grant numbers}
+
+\bibliographystyle{unsrt}
+\bibliography{references}
+
+\end{document}

@@ -1,0 +1,1071 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{subcaption}
+\usepackage[dvipsnames]{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{enumitem}
+
+% ---------------------------------------------------------------------------
+% Draft markers. Search the source for \needexp, \needana, \needcheck.
+%   \needexp   : needs a NEW simulation or training run
+%   \needana   : needs analysis of data that ALREADY EXISTS (no new CFD)
+%   \needcheck : verify a citation, number, or wording before submission
+% ---------------------------------------------------------------------------
+\newcommand{\needexp}[1]{\textcolor{red}{\textbf{(EXPERIMENT NEEDED: #1)}}}
+\newcommand{\needana}[1]{\textcolor{RoyalBlue}{\textbf{(ANALYSIS NEEDED:} #1\textbf{)}}}
+\newcommand{\needcheck}[1]{\textcolor{BurntOrange}{\textbf{(CHECK:} #1\textbf{)}}}
+
+\newcommand{\Rey}{\mathrm{Re}}
+\newcommand{\Sc}{\mathrm{Sc}}
+\newcommand{\Da}{\mathrm{Da}}
+
+\title{Optimal control policies for catalytic-wall Taylor-Couette reactors}
+% Earlier titles: "Deep reinforcement learning discovers transferable control
+% strategies for catalytic-wall Taylor-Couette reactors"; "Finding the optimal
+% rotation schedule ...: reinforcement-learning discovery, Bayesian refinement,
+% and a vortex-number mechanism" (see main_v1_rl_framing.tex)
+
+\author{Isaiah N. Bascom\textsuperscript{1}, Min Wang\textsuperscript{1}, Yuhe Wang\textsuperscript{2}\\[4pt]
+\small \textsuperscript{1}Department of Mathematics, University of Houston\\
+\small \textsuperscript{2}Institute for Scientific Computation, Texas A\&M University}
+
+\date{Draft, December 2026}
+
+\begin{document}
+\maketitle
+
+% ===========================================================================
+\begin{abstract}
+An operator of a catalytic-wall Taylor--Couette reactor chooses how to turn the
+inner cylinder under a limit, usually on peak speed (shear, seal wear) or on
+power. We ask which rotation schedule gives the most conversion under each such
+budget, and why. Using an axisymmetric CFD model with a resolved catalytic-wall
+layer, we compare constant rotation with square-wave schedules across mean speeds.
+Above about twice the onset of Taylor vortices, pulsing beat constant rotation at
+every power and peak-speed budget we tested
+\needexp{Campaigns 1--2}. On a reactor of aspect ratio 30, a schedule that never
+exceeds 333\,rpm reached a conversion of 0.91, against 0.79 for constant rotation
+at the same power and 0.83 for constant rotation at 500\,rpm, which draws 64\%
+more power. Bayesian optimization over 220 simulations locates the best schedule
+at fixed mean speed: stop fully for about 0.5\,s every 5\,s. A deep
+reinforcement-learning agent that observes only outlet conversion and elapsed time
+converged independently to the same strategy in five of five trainings, within
+0.01--0.02 of the optimum, at about seven times the simulation cost.
+Targeted simulations explain the result. Each restart from rest puts the flow
+into a state with eight Taylor cells instead of the four found under steady
+rotation, raising the wall reaction rate by about 15\%. Steady rotation merges the
+extra cells back within 10--17\,s, so stops must be full, brief, and frequent.
+The cell count during the first 15--23\,s of a run ranks schedules by their final
+conversion (rank correlation 0.81 at nominal viscosity), so it can screen
+candidates at a fraction of the cost of a full run.
+The benefit requires a transport-limited reaction: with a first-order wall
+reaction it stays at 11--13\% while the surface rate is at or above the film
+mass-transfer coefficient and vanishes a decade below it.
+Finally, we apply the whole procedure under the conditions of L\'opez-Guajardo et
+al., whose model ours simplifies, and compare the schedule it finds with their
+reported optimum \needexp{Campaigns 4--5}. We
+condense these results into rules of thumb and a step-by-step protocol for finding
+the best schedule for a given reactor.
+\end{abstract}
+
+\noindent\textbf{Keywords:} Taylor--Couette reactor; process intensification;
+rotation modulation; Taylor vortices; catalytic wall; Bayesian optimization;
+reinforcement learning
+
+% ===========================================================================
+\section{Introduction}
+
+Since its introduction, Taylor--Couette flow has been a proving ground for
+fluid mechanics. Couette built the concentric-cylinder device as a viscometer
+and used it to give early evidence for the no-slip condition~\cite{couette1890etudes}.
+Taylor used the same geometry for the first successful prediction of a flow
+instability from the Navier--Stokes equations~\cite{taylor1923stability}, and
+the flow's rich but reproducible sequence of states has earned it the name
+``the hydrogen atom of fluid dynamics''~\cite{fardin2014hydrogen,andereck1986flow,grossmann2016high}.
+The same properties make it a useful chemical reactor. Taylor vortices give
+narrow residence-time distributions and strong radial mixing at modest shear,
+and Taylor--Couette reactors are used for crystallization, emulsion and
+polymerization chemistry, bioprocessing, and heterogeneous
+catalysis~\cite{schrimpf2021taylor}.
+
+In a catalytic-wall reactor the catalyst coats the outer cylinder, and the
+reaction is often limited by how fast reactant reaches the wall. The operator's
+lever is the rotation of the inner cylinder. Turning it faster strengthens the
+vortices that carry reactant to the wall, but faster rotation raises shear on
+the contents, wear on seals and bearings, and power draw, and most processes cap
+at least one of these. L\'opez-Guajardo et al.~\cite{lopez2024process} showed that
+modulating the rotation in time can beat constant rotation at the same mean speed.
+Their best schedule in a duty--period sweep was long idles with short fast bursts
+(20\% duty, 30\,s period, bursts to 2500\,rpm), and they called for work on
+finding truly optimal modulation.
+
+An operator needs more than one good schedule at one mean speed. They need to
+know, for the limit that binds in their process, which schedule gives the most
+conversion, how much it gains over constant rotation, when modulation stops
+helping, and how to find the best schedule for their own reactor without a large
+campaign. This paper is organized around those questions.
+
+\paragraph{Contributions.}
+\begin{enumerate}[leftmargin=*,itemsep=2pt]
+\item \textbf{The conversion frontier.} For a catalytic-wall reactor in continuous
+operation, we map the most conversion achievable under a peak-speed budget and
+under a power budget, for constant and modulated rotation, on two reactor heights
+(Section~\ref{sec:frontier}).
+\item \textbf{The optimal schedule.} At fixed mean speed the best schedule is
+high duty with brief full stops, about 0.5\,s every 5\,s. This is the opposite
+corner of the duty--period plane from the previously reported optimum
+(Section~\ref{sec:optimum}).
+\item \textbf{The mechanism.} Brief stops work because each restart puts the flow
+into a state with more Taylor cells, which steady rotation erases within
+10--17\,s. Conversion tracks the cell count (Section~\ref{sec:mechanism}).
+\item \textbf{The limits.} Modulation does not help near vortex onset, with long
+stops, or, we expect, when the surface reaction rather than transport limits
+conversion (Section~\ref{sec:limits}).
+\item \textbf{A fast screen.} The number of Taylor cells during the first few
+cycles predicts which schedules end with the highest conversion
+(Section~\ref{sec:screening}).
+\item \textbf{A test on the reference model.} The procedure is rerun under the
+conditions of L\'opez-Guajardo et al.\ (their Schmidt number, mean speed, run
+length, and an outlet on the axis side), and its optimum is compared with theirs
+on the full-height reactor (Section~\ref{sec:lg}).
+\item \textbf{A practitioner's guide.} Rules of thumb and a protocol for finding
+the best schedule for a given reactor, including when Bayesian optimization
+suffices and when reinforcement learning is worth its cost
+(Section~\ref{sec:guide}).
+\end{enumerate}
+
+\paragraph{Methods for the search.} Each candidate schedule costs a transient
+CFD simulation. Bayesian optimization (BO) with Gaussian-process
+surrogates~\cite{jones1998efficient,rasmussen2006gaussian} is the standard tool
+for expensive problems with few parameters, including reaction
+optimization~\cite{shields2021bayesian}. Deep reinforcement learning (DRL) has
+discovered flow-control strategies directly from
+simulations~\cite{rabault2019artificial,garnier2021review,lee2023turbulence,zhou2025deep}
+and is increasingly studied for process control~\cite{shin2019reinforcement,nian2020review}.
+It needs no assumed form for the solution and can learn feedback. We use both,
+and report candidly which one an operator should use for which problem.
+
+% ===========================================================================
+\section{The operator's problem}
+\label{sec:problem}
+
+\paragraph{Decisions.} The operator chooses the rotation schedule $\omega(t)$ of
+the inner cylinder. We consider constant rotation and square-wave schedules with
+a burst at speed $\omega_{hi}$ for $T_+$ seconds and a stop (or slow phase) at
+$\omega_{lo}$ for $T_-$ seconds, joined by short ramps. The schedule is set by the
+mean speed $\bar\omega$, the burst duration $T_+$, and the stop duration $T_-$;
+the burst speed follows from the mean. Feed rate and inlet concentration are held
+fixed (Section~\ref{sec:discussion} returns to them).
+
+\paragraph{Budgets.} Two limits cover most practical cases:
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+\item a \textbf{peak-speed budget}, $\max_t \omega(t) \le \omega_{\max}$, standing in
+for limits on shear (enzymes, cells, crystals, emulsions) and on seal and bearing
+wear;
+\item a \textbf{power budget}, $\bar P \le P_{\max}$, the time-averaged electrical
+power of the drive.
+\end{itemize}
+At laboratory scale the power is a few watts and costs little; it matters at
+production scale, where drag power grows steeply with size and speed.
+
+\paragraph{Objective.} Maximize outlet conversion $X$ in continuous, periodic
+operation, measured over one residence time after the reactor has settled.
+The result is a \emph{frontier}: the best achievable conversion as a function of
+the budget, $X^*(\omega_{\max})$ or $X^*(P_{\max})$, for each schedule family.
+An operator reads off their own budget. We do not combine conversion and power
+into one weighted score, because any weighting encodes a price that differs from
+plant to plant.
+
+\paragraph{Search at fixed mean speed.} Inside the frontier calculation, the
+expensive step is finding the best schedule at a given mean speed. Fixing
+$\bar\omega$ fixes the power to within a few percent for every schedule, so this
+inner problem compares schedules at equal power by construction. We solve it in
+detail at $\bar\omega = 300$\,rpm (Section~\ref{sec:optimum}) and use the result
+to build the frontier.
+
+\paragraph{Scope.} The reaction is taken as transport-limited (Damk\"ohler number
+$\Da\to\infty$), which is where mixing matters most.
+Section~\ref{sec:limits} examines when this holds.
+
+% ===========================================================================
+\section{Reactor model}
+\label{sec:model}
+
+\subsection{Geometry and operating conditions}
+
+The reactor is an annulus between an inner cylinder of radius $r_i = 25.4$\,mm
+and a stationary outer cylinder of radius $r_o = 31.75$\,mm, so the gap is
+$d = 6.35$\,mm and the radius ratio $\eta = r_i/r_o = 0.8$ (Table~\ref{tab:params}).
+Feed enters through the top annulus with a fully developed axial profile at
+$Q = 100$\,mL/min and reactant concentration $c_0 = 50$\,mmol/m$^3$, and leaves
+through a side outlet at the base of the outer wall (modeled as a 0.42\,mm ring
+slit). The catalyst coats the outer wall. The fluid is a silicone oil with
+$\rho = 930$\,kg/m$^3$ and $\nu = 1.075\times10^{-5}$\,m$^2$/s.
+
+We use two heights. The \emph{short reactor} ($H = 38.1$\,mm, aspect ratio
+$\Gamma = H/d = 6$, residence time $\tau = 26$\,s) is the inexpensive model used
+for search. The \emph{tall reactor} ($H = 190.5$\,mm, $\Gamma = 30$,
+$\tau = 130$\,s) has the height of the L\'opez-Guajardo et al.\ reactor and is the
+deployment target. The rotation Reynolds number is $\Rey = \Omega r_i d/\nu$. Taylor
+vortices appear at $\Rey_c \approx 96$ (61\,rpm)~\cite{lopez2024process}
+\needcheck{$\Rey_c$ for $\eta=0.8$ with throughflow}, so 300\,rpm corresponds to
+$\Rey/\Rey_c \approx 4.9$. The axial Reynolds number is 0.86, so throughflow
+barely perturbs the vortices.
+
+\begin{table}[t]
+\centering
+\caption{Reactor configurations.}
+\label{tab:params}
+\small
+\begin{tabular}{lcc}
+\toprule
+ & Short (search) & Tall (deployment) \\
+\midrule
+$r_i$, $r_o$ [mm] & 25.4, 31.75 & 25.4, 31.75 \\
+$H$ [mm], $\Gamma$ & 38.1, 6 & 190.5, 30 \\
+Outlet & side ring slit & side ring slit \\
+Residence time $\tau$ [s] & 26 & 130 \\
+$\mathcal{D}$ [m$^2$/s], $\Sc$ & $10^{-8}$, 1075 & $10^{-8}$, 1075 \\
+Cells (5$^\circ$ wedge) & 3\,330 & 16\,650 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Governing equations}
+
+The flow is laminar and is solved without turbulence closure:
+\begin{align}
+\nabla\cdot\mathbf{u} &= 0, \\
+\frac{\partial\mathbf{u}}{\partial t} + \nabla\cdot(\mathbf{u}\mathbf{u}) &= -\frac{1}{\rho}\nabla p + \nu\nabla^2\mathbf{u}, \\
+\frac{\partial c}{\partial t} + \nabla\cdot(\mathbf{u}c) &= \mathcal{D}\nabla^2 c .
+\end{align}
+The inner wall moves with $\mathbf{u} = \omega(t)\,r_i\,\mathbf{e}_\theta$; the
+outer wall and bottom are no-slip. The catalytic outer wall is a perfect sink,
+$c = 0$; the inner wall and bottom are impermeable to reactant. The inlet carries
+$c = c_0$ and the outlet has zero-gradient conditions. Conversion at the outlet is
+\begin{equation}
+X = 1 - \frac{\int_{\text{out}} c\,\mathbf{u}\cdot\mathbf{n}\,\mathrm{d}A}{c_0 Q},
+\end{equation}
+and the wall-budget conversion
+$X_w = \int_{\text{wall}} \mathcal{D}\,\partial c/\partial n\,\mathrm{d}A/(c_0 Q)$
+provides a check independent of the outlet cells.
+
+\paragraph{Schmidt number.} L\'opez-Guajardo et al.\ used
+$\mathcal{D}=10^{-9}$\,m$^2$/s, that is $\Sc\approx10^4$ (the value $10^5$ printed
+in their paper is a misprint; E.~A.~L\'opez-Guajardo, personal communication, June
+2026 \needcheck{ask permission to cite the correspondence}). That puts the
+concentration layer at the catalytic wall below what a practical mesh resolves.
+We raise the diffusivity to give $\Sc = 1075$, for which the layer is about
+90\,\textmu m thick at 300\,rpm and is resolved by about three cells. The
+mechanism we identify is hydrodynamic and does not depend on $\Sc$; the size of
+the gain does (Section~\ref{sec:lg}).
+
+\paragraph{Power.} Electrical power is computed from the commanded $\omega(t)$
+with the drivetrain model of L\'opez-Guajardo et al.~\cite{lopez2024process}:
+rotor inertia, bearing friction, hydrodynamic drag fitted to the whole machine,
+winding resistance and inductance, back-EMF, and 90\% controller efficiency with
+regenerative braking.
+
+\subsection{Numerics}
+\label{sec:numerics}
+
+Simulations use OpenFOAM v2506~\cite{weller1998openfoam} with the transient
+PIMPLE algorithm~\cite{issa1986solution} (two outer and two pressure correctors),
+second-order backward time integration, LUST convection for momentum, and bounded
+MUSCL for the reactant, on a 5$^\circ$ axisymmetric wedge with swirl. The
+short-reactor mesh has 37 radial by 90 axial cells, graded from 543\,\textmu m at
+the inner wall to 25\,\textmu m at the catalytic wall; its cell density matches
+the mesh chosen by L\'opez-Guajardo et al.\ after their independence study. The
+time step is adaptive. Search runs used a maximum Courant number of 1.8 and the
+mechanism study 0.9 (Section~\ref{sec:verification}). Ramps between speeds last
+0.05\,s.
+
+Each simulation is wrapped as a Gymnasium environment~\cite{towers2024gymnasium}
+so that BO and DRL drive the same code. Search runs start from a \emph{warmed}
+state (the steady flow under constant rotation at 300\,rpm), representing a reactor
+already in operation, and are scored over the last residence time of a
+130\,s run, $t\in[104,130]$\,s.
+
+% ===========================================================================
+\section{Methods}
+\label{sec:methods}
+
+\subsection{Schedule family and score}
+
+For the search at fixed mean speed, schedules are square waves with
+$\omega_{lo}=0$, $T_+\in[1,5]$\,s and $T_-\in[0,5]$\,s; $\omega_{hi}$ is solved so
+that the mean is exactly $\bar\omega = 300$\,rpm, including ramps. The box spans
+duty $D = T_+/(T_++T_-)$ from 17\% to 100\% ($T_-=0$ is constant rotation) and
+includes a L\'opez-Guajardo-like corner of long stops at low duty. Fixing
+$\omega_{lo}=0$ is justified by the stop-level experiment in
+Section~\ref{sec:mechanism}. Each schedule is scored by
+\begin{equation}
+r = X - \bar P/P_{\mathrm{ref}}, \qquad P_{\mathrm{ref}} = 31.94\ \mathrm{W},
+\label{eq:score}
+\end{equation}
+over the last residence time. At fixed mean speed $\bar P$ varies by only a few
+percent, so $r$ ranks schedules essentially by conversion; we report $X$ and
+$\bar P$ separately throughout.
+
+\subsection{Bayesian optimization}
+
+The surrogate is a Gaussian process~\cite{rasmussen2006gaussian} with a
+Mat\'ern-5/2 kernel and a separate length scale per input; new points are chosen
+by expected improvement~\cite{jones1998efficient}, asynchronously over 44
+simulations, with pending points imputed at their posterior mean
+(``Kriging believer''~\cite{ginsbourger2010kriging}). The budget was 44
+space-filling points (including six anchors: constant rotation, a
+L\'opez-Guajardo-like point, and four earlier grid points), 170 BO points, and
+three replicates of each of the top three points with the mean perturbed by
+$\pm0.5$\,rpm. The 220 runs took about one day on 44 cores.
+
+\subsection{Reinforcement learning as an independent check}
+
+To test whether the optimum can be found without assuming that the best schedule
+is fixed in time, we trained a TD3 agent~\cite{fujimoto2018addressing}. Once per
+residence time it observes the previous block's outlet conversion and the elapsed
+time, both measurable on a plant, and chooses $(T_+,T_-)$ for the next block; it
+may change the schedule over time and in response to conversion. The reward is
+\eqref{eq:score} per block. Each training used 44 parallel simulations sharing one
+replay buffer, about 310 episodes of 3--7 blocks (bootstrapping through the
+truncation of a continuing task~\cite{pardo2018time}), about 200 initial
+random-action episodes, exploration noise 0.1, networks of 400 and 300 units, TD3
+defaults otherwise, and 64 gradient steps per environment step
+\needcheck{learning rates; brief justification of the update-to-data ratio}.
+Five seeds were trained, roughly one day each on a 48-core node. Trained agents
+were evaluated deterministically on the same 130\,s protocol.
+
+\subsection{Mechanism diagnostics}
+
+Forty-four targeted simulations at Courant number 0.9, with conversion from the
+wall budget, used a 4.5\,s burst and varied: the stop length (0.1--2\,s, at
+viscosities $0.7\nu$, $\nu$, $2\nu$ with $\mathcal{D}$ fixed); the stop level
+(30--150\,rpm instead of 0); and the history (pulsing then steady rotation from
+60\,s, ``hold''; or steady rotation with one stop at 60\,s, ``kick''). Taylor cells
+were counted from sign changes of the radial velocity along mid-gap during
+bursts, and the decay of swirl and secondary-flow energy was recorded during stops.
+
+\subsection{Frontier construction}
+
+For each run we record conversion, mean power, and peak speed; the frontier for a
+family is the upper envelope of conversion against each budget. All frontier runs
+share one protocol: a warmed start, at least three residence times of the
+schedule, conversion scored over the last residence time, Courant number 0.9, and
+both outlet and wall-budget conversion reported. Taylor cells are counted during
+the final cycles of every run.
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+\item \textbf{Short reactor (Campaign 1).} Constant rotation at 100, 150, 200,
+250, 300, 333, 400, 500, 700, and 1000\,rpm. Pulsed schedules with 4.5\,s bursts
+and stops of 0.25, 0.5, 0.75, and 1.0\,s at mean speeds of 100, 150, 200, 300,
+400, 500, and 700\,rpm; the best stop at each mean gives the pulsed frontier.
+Replicates of constant 300\,rpm and the optimum.
+\item \textbf{Tall reactor (Campaign 2).} The same case with only the mesh
+changed. Warmed for 130\,s at constant 300\,rpm, run for 390\,s (three residence
+times), scored over the last 130\,s. Constant rotation at 200, 300, 333, 500, and
+700\,rpm; 4.5\,s bursts with 0.5\,s stops at means of 200, 300, and 500\,rpm;
+stops of 0.25 and 1.0\,s at 300\,rpm to test whether the best stop length carries
+over; one replicate each of constant 300\,rpm and the 0.5\,s schedule.
+\end{itemize}
+\needexp{Campaigns 1--2}
+
+% ===========================================================================
+\section{Results}
+\label{sec:results}
+
+\subsection{The conversion frontier}
+\label{sec:frontier}
+
+Figure~\ref{fig:frontier} shows conversion against mean power and against peak
+speed. On the tall reactor, pulsing beats constant rotation at every power from
+1.4 to 6.1\,W. Pulsing at a mean of 200\,rpm (2.5\,W, peak 250\,rpm) reached 0.853,
+higher than constant rotation at 500\,rpm (0.828 at 6.1\,W). The optimum at
+300\,rpm reached 0.909 at 3.7\,W with a peak of 333\,rpm (Table~\ref{tab:worked}).
+Against a peak-speed budget the advantage is just as clear: above about
+250\,rpm peak, every pulsed point lies above the constant curve. The
+L\'opez-Guajardo optimum, run in our model, falls below the constant curve while
+drawing the most power (6.4\,W) and requiring 2500\,rpm bursts.
+
+On the short reactor the picture is the same from 200\,rpm mean upward, with
+smaller margins. At a mean of 100\,rpm ($\Rey/\Rey_c\approx1.6$) pulsing loses
+to constant rotation. Constant rotation is also not monotone in speed: 500\,rpm
+gave lower conversion than 400\,rpm, suggesting a change in the steady vortex
+state \needexp{Campaign 1}.
+
+These curves come from runs that were not designed as one campaign: the tall
+reactor from rest over 300\,s, the short reactor from the warmed state over 60\,s,
+and the 300\,rpm optimum over 130\,s; all at the production Courant number,
+whose outlet artifact (Section~\ref{sec:verification}) inflates absolute
+conversion without changing rankings. Campaigns 1 and 2 replace them. Extending
+the constant curve to 1000\,rpm answers the question an operator with no power
+limit will ask: does spinning faster eventually match the pulsed optimum?
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/operator_curves_prelim.png}
+\caption{\textbf{Preliminary} conversion frontier from existing runs. Left:
+against mean motor power. Right: against peak rotation speed. Top: tall reactor
+($\Gamma=30$, from rest, 300\,s). Bottom: short reactor ($\Gamma=6$, warmed, 60\,s;
+the star uses the 130\,s protocol). Pulsed families are fixed schedules, not
+optimized at each mean. \needexp{Campaigns 1--2}.}
+\label{fig:frontier}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{Worked example: what an operator gains on the tall reactor ($\Gamma=30$).
+From existing runs (from rest, 300\,s, last period, Courant number 1.8).}
+\label{tab:worked}
+\small
+\begin{tabular}{lcccc}
+\toprule
+Schedule & Mean [rpm] & Peak [rpm] & Power [W] & Conversion \\
+\midrule
+Constant & 200 & 200 & 2.6 & 0.762 \\
+Constant & 300 & 300 & 3.7 & 0.787 \\
+Constant & 500 & 500 & 6.1 & 0.828 \\
+Pulsed, $D=0.8$, $T=10$\,s & 200 & 250 & 2.5 & 0.853 \\
+Pulsed, $D=0.8$, $T=2.5$\,s & 300 & 375 & 3.7 & 0.896 \\
+\textbf{Optimum at 300\,rpm} ($D=0.90$, $T=5$\,s) & 300 & 333 & 3.7 & \textbf{0.909} \\
+L\'opez-Guajardo optimum ($D=0.2$, $T=30$\,s) & 500 & 2500 & 6.4 & 0.758 \\
+\bottomrule
+\end{tabular}
+
+\vspace{4pt}
+\begin{minipage}{0.92\linewidth}\footnotesize
+Reading the table: with a 350\,rpm peak-speed limit, the best constant option
+(about 0.80) leaves roughly twice as much reactant unconverted as the optimum
+(0.909). With a 2.6\,W power budget, pulsing at 200\,rpm mean gives 0.853 against
+0.762 for constant rotation. The constant value at 350\,rpm is interpolated
+\needexp{Campaigns 1--2}.
+\end{minipage}
+\end{table}
+
+\subsection{The optimal schedule at fixed mean speed}
+\label{sec:optimum}
+
+At $\bar\omega = 300$\,rpm, the GP posterior over $(T_+,T_-)$ (Fig.~\ref{fig:bo}a)
+has a single ridge at a stop of about 0.5\,s. The maximum lies at $T_+ = 4.6$\,s,
+$T_- = 0.5$\,s ($D = 0.90$, $T = 5.1$\,s, peak 332\,rpm), with posterior mean
+$r = 0.293\pm0.001$. The best observed run reached $r=0.298$ (conversion 0.415,
+against 0.361 for constant rotation). Replicate spread was $\sigma = 0.0017$ and
+block-to-block flutter 0.0023, so differences below about 0.005 are not
+meaningful.
+
+At every burst length, the score peaks at a stop of about 0.5\,s (0.25\,s for the
+shortest bursts) and falls steadily with longer stops (Fig.~\ref{fig:bo}b). The
+fitted length scales are about 5\,s in $T_+$ and 0.4\,s in $T_-$: the stop length
+matters far more than the burst length. Stops longer than 2.5--3.5\,s make pulsing
+\emph{worse} than constant rotation. The L\'opez-Guajardo-like corner ($D=0.2$,
+$T=5$\,s) scored 0.224 against 0.244 for constant rotation.
+
+\begin{figure}[t]
+\centering
+\begin{subfigure}{0.49\textwidth}
+\includegraphics[width=\linewidth]{figures/A_surface.png}
+\caption{GP posterior over $(T_+,T_-)$}
+\end{subfigure}\hfill
+\begin{subfigure}{0.49\textwidth}
+\includegraphics[width=\linewidth]{figures/fig2_stop_length.png}
+\caption{Score versus stop length}
+\end{subfigure}
+\caption{Bayesian optimization over 220 fixed schedules at 300\,rpm mean (short
+reactor). The optimum is a ridge at a stop of about 0.5\,s; long stops lose to
+constant rotation. \needcheck{regenerate both panels in paper style}.}
+\label{fig:bo}
+\end{figure}
+
+\subsection{An independent check: reinforcement learning finds the same schedule}
+\label{sec:rl}
+
+All five TD3 agents converged to the same family without collapsing to constant
+rotation (Fig.~\ref{fig:rl}): duty 0.87--0.98, stops of 0.09--0.45\,s, periods of
+1.2--5.4\,s, and peaks of 303--352\,rpm. Their deterministic scores were
+$r = 0.273$--$0.284$, all 0.029--0.040 above constant rotation and 0.011--0.022
+below the BO optimum. The agents' stops were mostly too short to reach the
+eight-cell state of Section~\ref{sec:mechanism}, which accounts for the gap
+\needana{overlay the agents' stops and burst cell counts on Fig.~\ref{fig:mech}b}.
+
+The agents were free to vary the schedule over time and in response to the
+measured conversion. They learned schedules that depend on time but hardly at all
+on conversion \needana{policy maps of the five actors over $(X,t/\tau)$; shown
+for an earlier configuration, confirm for the final one}. In steady operation
+nothing disturbs the reactor, so a fixed periodic schedule is optimal and
+feedback has nothing to correct.
+
+For an operator, the comparison is practical (Table~\ref{tab:cost}). Given a
+schedule family to search, BO found a better schedule with about one-seventh of
+the simulations. Reinforcement learning is worth its cost when the family is not
+known in advance, or when conditions change during operation and the schedule
+must adapt (Section~\ref{sec:discussion}).
+
+\begin{table}[t]
+\centering
+\caption{Search cost at 300\,rpm mean on the short reactor (warmed, 130\,s runs).}
+\label{tab:cost}
+\small
+\begin{tabular}{lccc}
+\toprule
+ & Runs & Best score $r$ & Policy class \\
+\midrule
+Constant 300\,rpm & 1 & 0.244 & -- \\
+Bayesian optimization & 220 & 0.293 (GP), 0.298 (best run) & fixed schedules \\
+TD3, five seeds & $\approx1\,550$ & 0.273--0.284 & time-varying, conversion feedback \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{subfigure}{0.49\textwidth}
+\includegraphics[width=\linewidth]{figures/duty_v3_learning_curves.png}
+\caption{Training returns, five seeds}
+\end{subfigure}\hfill
+\begin{subfigure}{0.49\textwidth}
+\includegraphics[width=\linewidth]{figures/fig4_learned_waveform.png}
+\caption{Learned schedule (one seed)}
+\end{subfigure}
+\caption{TD3 agents converge to brief full stops at high duty.
+\needcheck{regenerate: the reference line for the optimum overstates the reachable
+return; show all five seeds' schedules}. Candidate for the supplementary material.}
+\label{fig:rl}
+\end{figure}
+
+\subsection{Why brief stops work: restarts select more Taylor cells}
+\label{sec:mechanism}
+
+\paragraph{Conversion follows the cell count.} Under steady rotation at 300\,rpm
+the short reactor holds four Taylor cells, each about $1.5d$ tall
+(Fig.~\ref{fig:mech}a). In the middle of a burst after a 0.4--0.6\,s stop it holds
+eight, each about $0.75d$ tall. Across the stop-length scan, conversion is close
+to a step function of the burst-time cell count (Fig.~\ref{fig:mech}b): 0.345
+with four cells, 0.361--0.369 with six, and 0.384--0.386 with eight. The abrupt
+loss at a 0.7\,s stop, a ``cliff'' in the BO surface, is the flow landing in six
+cells. Each additional pair of cells adds about 0.02 to conversion. Within one
+cell count, longer stops cost a little (eight cells after 0.85--1.2\,s stops give
+0.370) because the wall reacts less while the cylinder is stopped
+\needana{two-term fit of conversion on cell count and stop length across the 44
+runs}.
+
+\paragraph{The gain is a sustained plateau, not a restart spike.} After each
+restart the cell count jumps and settles at eight, and the wall reaction rate
+stays about 13--15\% above steady rotation for the whole burst
+(Fig.~\ref{fig:mech}c). Of the gain over steady rotation, $+0.077$ comes from the
+elevated rate during bursts, $+0.001$ from the transient just after restart, and
+$-0.022$ is lost while stopped (sum 0.056 against a measured 0.054). A
+surface-renewal picture, in which each restart clears a depleted wall
+layer~\cite{higbie1935rate,danckwerts1951significance}, would place the gain in the
+restart transient; the data do not support it.
+
+\paragraph{Steady rotation erases the extra cells.} After pulsing ends (hold) or
+after a single stop (kick), the extra cells merge back, eight to six to four,
+within 10--17\,s, and conversion returns to the steady value (Fig.~\ref{fig:mech}d).
+Stops must therefore repeat faster than the cells coarsen, which is why periods of
+about 5\,s win and long bursts between stops lose the benefit.
+
+\paragraph{The stop must be (nearly) full.} Slowing to 30\,rpm
+($\Rey/\Rey_c\approx0.5$) for 0.5\,s instead of stopping gives eight cells and the
+same gain (0.383). At 60\,rpm, about vortex onset, the restart gives six cells
+(0.366); at 100\,rpm the gain is gone (0.343); at 150\,rpm the flow keeps four cells
+and does worse than constant rotation (0.323) (Fig.~\ref{fig:mech}e). The vortices
+must decay to about 1\% of their secondary-flow energy before the restart can
+select a new pattern. A low residual energy is necessary but not sufficient: some
+long stops (0.7\,s and 2.0\,s) leave little residual energy and still restart
+into six cells.
+
+\paragraph{No single clock sets the best stop.} The swirl decays on the viscous
+time of the gap ($d^2/\pi^2\nu\approx0.38$\,s; measured 0.30\,s, scaling as
+$1/\nu$), but the best stop does not follow it. At $0.7\nu$ steady rotation gives
+four cells, every stop gives six, and the shortest stop tested is best; at $2\nu$
+steady rotation already gives six cells and the gain is at most 0.013. The optimum
+jumps between discrete states rather than drifting with a time scale. This is
+consistent with the multiplicity of Taylor-vortex states in short
+annuli~\cite{coles1965transition,benjamin1982notes} and with reports that sudden
+starts produce more, narrower cells than slow ramps~\cite{burkhalter1974steady}
+\needcheck{confirm what Burkhalter \& Koschmieder report}. In units of the gap,
+the four-, six-, and eight-cell states have axial wavenumbers $kd\approx2.1$, 3.1,
+and 4.2; six cells sits at the critical wavenumber of Taylor's instability
+($k_cd\approx3.1$), four is stretched below it, and eight compressed above it. The
+coarsening of the eight-cell state may be governed by the band of stable
+wavelengths~\cite{eckhaus1965studies}; we leave that comparison to future work.
+
+\paragraph{Why more cells react faster.} Each boundary between cells where flow
+is directed toward the outer wall is a jet impinging on the catalyst; more cells
+give more impingement regions per unit height \needana{plot wall flux along the
+height for the four- and eight-cell states from saved fields; check that flux
+peaks sit at the outward jets and that flux per jet is roughly constant}.
+
+\paragraph{Does the same happen on the tall reactor?} The same schedules win
+there (Section~\ref{sec:frontier}). Campaign 2 counts cells during bursts on the
+tall reactor against steady rotation \needexp{Campaign 2}.
+
+\begin{figure}[p]
+\centering
+\begin{subfigure}{\textwidth}
+\includegraphics[width=\linewidth]{figures/s_cells_snapshot.png}
+\caption{Radial velocity and streamlines: steady (4 cells) and mid-burst (8 cells)}
+\end{subfigure}\\[4pt]
+\begin{subfigure}{0.49\textwidth}
+\includegraphics[width=\linewidth]{figures/s_stop_curve_cells.png}
+\caption{Conversion versus stop length, labeled by cell count}
+\end{subfigure}\hfill
+\begin{subfigure}{0.49\textwidth}
+\includegraphics[width=\linewidth]{figures/s_one_cycle.png}
+\caption{One cycle: cell count and wall reaction rate}
+\end{subfigure}\\[4pt]
+\begin{subfigure}{0.49\textwidth}
+\includegraphics[width=\linewidth]{figures/s_hold_kick.png}
+\caption{Hold and kick: extra cells merge in 10--17\,s}
+\end{subfigure}\hfill
+\begin{subfigure}{0.49\textwidth}
+\includegraphics[width=\linewidth]{figures/s_stop_level.png}
+\caption{Stop level: the stop must be (nearly) full}
+\end{subfigure}
+\caption{Mechanism on the short reactor (300\,rpm mean, 4.5\,s bursts, Courant
+number 0.9, wall-budget conversion). \needcheck{regenerate in paper style}.}
+\label{fig:mech}
+\end{figure}
+
+\subsection{Cell count as an early screening signal}
+\label{sec:screening}
+
+If conversion follows the cell count, the cell count should identify good
+schedules long before conversion has settled. We tested this on the 42 square-wave
+runs of the mechanism study. For each run we took the median cell count during the
+bursts of the second and third cycles, which is available 15--23\,s into a 130\,s
+run, and compared it with the final conversion (Table~\ref{tab:screen}).
+
+\begin{table}[t]
+\centering
+\caption{Rank correlation (Spearman) between an early measurement, taken over
+cycles 2--3, and final conversion over the last residence time.}
+\label{tab:screen}
+\small
+\begin{tabular}{lccc}
+\toprule
+Viscosity & Runs & Early cell count & Early conversion \\
+\midrule
+$0.7\nu$ & 10 & 0.52 & 0.60 \\
+$\nu$ (nominal) & 19 & 0.81 & 0.54 \\
+$2\nu$ & 13 & 0.73 & $-0.03$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+At nominal and doubled viscosity the early cell count ranks schedules far better
+than conversion measured over the same early window, because conversion is still
+dominated by the starting state while the cell count has already responded. In
+all three groups, discarding every schedule that had not added cells over steady
+rotation by the third cycle never discarded the best schedule. The screen has a
+clear limit: at $0.7\nu$ every pulsed schedule gave six cells, so the count
+separates pulsed from steady but cannot rank the pulsed schedules against each
+other. A practical use is therefore as a first filter (stop a candidate early if
+it has not added cells), followed by full runs of the survivors
+\needexp{Campaign 1}.
+
+\subsection{When modulation stops helping}
+\label{sec:limits}
+
+The mechanism predicts where the benefit ends, which matters as much to an
+operator as where it applies.
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+\item \textbf{Near vortex onset.} With bursts only slightly above onset the flow
+has few cell states to choose between. Pulsing lost to constant rotation at
+100\,rpm mean ($\Rey/\Rey_c\approx1.6$) on the short reactor; on the tall reactor it
+still won at equal power (0.711 against 0.689) but tied at equal peak speed
+\needexp{Campaign 1}.
+\item \textbf{When steady rotation already has many cells.} At twice the
+viscosity, steady rotation already holds six cells and pulsing adds at most 0.013.
+More generally, the gain depends on how many cells a restart adds over steady
+rotation.
+\item \textbf{With long stops.} Beyond 2.5--3.5\,s at 300\,rpm mean, the conversion
+lost while stopped outweighs the gain during bursts.
+\item \textbf{When the reaction, not transport, is limiting.} With a slow surface
+reaction, the wall concentration does not fall to zero and better transport
+helps less. We measured this by replacing $c=0$ at the catalytic wall with a
+first-order surface reaction, $\mathcal{D}\,\partial c/\partial n = k c$, at
+$k = 10^{-5}$, $10^{-4}$ and $10^{-3}$\,m/s (Damk\"ohler number
+$\Da = k d/\mathcal{D} \approx 6$, 64 and 635), and running constant rotation and
+pulsed schedules with 0.25, 0.5 and 1.0\,s stops at 300\,rpm mean for each
+(Table~\ref{tab:finite_rate}). At the two faster rates and at the instantaneous
+wall, pulsing raises conversion by the same 11--13\%. At the slowest rate the
+gain is 0.001, inside the run-to-run noise of 0.002. The benefit therefore
+disappears between $\Da\approx6$ and $\Da\approx64$, which brackets the point
+where the surface rate equals the film mass-transfer coefficient (about
+$10^{-4}$\,m/s at 300\,rpm).
+\end{itemize}
+
+\begin{table}[t]
+\centering
+\caption{Effect of a finite wall reaction rate on the benefit of pulsing. Short
+reactor, 300\,rpm mean, wall-budget conversion over the last residence time.
+``Best pulsed'' is the best of the 0.25, 0.5 and 1.0\,s stops; it was the 0.5\,s
+stop in every row. Run-to-run noise is 0.002.}
+\label{tab:finite_rate}
+\small
+\begin{tabular}{lccccc}
+\toprule
+Wall rate $k$ (m/s) & $\Da$ & Constant & Best pulsed & Gain & Taylor cells \\
+\midrule
+$10^{-5}$ & 6.4 & 0.039 & 0.040 & $+0.001$ ($+3\%$) & $4\to8$ \\
+$10^{-4}$ & 64 & 0.187 & 0.207 & $+0.020$ ($+11\%$) & $4\to8$ \\
+$10^{-3}$ & 635 & 0.314 & 0.353 & $+0.039$ ($+13\%$) & $4\to8$ \\
+instantaneous & $\infty$ & 0.345 & 0.384 & $+0.039$ ($+11\%$) & $4\to8$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The restart doubles the cell count in every row, including the slowest rate
+where conversion does not respond. The flow change is the same; what differs is
+whether transport to the wall limits the reaction. This is the behaviour expected
+of a transport mechanism, and it gives an operator a test to apply before trying
+modulation: if the surface rate constant is well below the film mass-transfer
+coefficient, pulsing will not help.
+
+\subsection{From the inexpensive model to the full-height reactor}
+\label{sec:transfer}
+
+A tall-reactor run costs about 22 core-hours per 300\,s, roughly a hundred times a
+short-reactor run, which makes searching on the tall reactor expensive. The
+optimum found on the short reactor, applied unchanged to the tall reactor, was the
+best schedule tested there (Table~\ref{tab:worked}), ahead of a second high-duty
+schedule (0.896) and of $D=0.8$, $T=10$\,s (0.876). The short reactor therefore
+ranked the candidates correctly for the tall one, and a practitioner can search
+on an inexpensive model and confirm on the target with a handful of runs.
+\needana{rank correlation of the schedules run on both reactors (Campaigns 1--2),
+to quantify ``ranked correctly''}
+
+\subsection{Test on the reference model of L\'opez-Guajardo et al.}
+\label{sec:lg}
+
+\paragraph{The disagreement.} Our search model is a simplification of the reactor
+model of L\'opez-Guajardo et al.~\cite{lopez2024process}
+(Table~\ref{tab:simplifications}). Our optimum lies in the region they found worst
+in their duty--period map, and their optimum (20\% duty, 30\,s period) loses to
+constant rotation in our model. Height and Schmidt number do not explain this: at
+their height, and at their Schmidt number, their optimum still ranked last of the
+schedules tested (Table~\ref{tab:lg_sc}), and the ranking also holds when
+conversion is averaged over the whole run from start-up. The relative gain from
+pulsing grows with the Schmidt number, from about 6\% at $\Sc=1075$ to about 26\%
+at $\Sc\approx10^4$ (last 130\,s), although results at $\Sc\approx10^4$ are not
+mesh-converged (Section~\ref{sec:verification}).
+
+\begin{table}[t]
+\centering
+\caption{What our models change relative to the model of L\'opez-Guajardo et al.,
+and what Campaign 4 restores. Their settings are from the paper and from
+correspondence with the authors.}
+\label{tab:simplifications}
+\small
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+ & L\'opez-Guajardo et al. & Our search model & Campaign 4 \\
+\midrule
+Height & 190.5\,mm & 38.1\,mm & 190.5\,mm \\
+$\mathcal{D}$ ($\Sc$) & $10^{-9}$ ($10^4$) & $10^{-8}$ (1075) & $10^{-9}$ ($10^4$) \\
+Outlet & toward the axis, under the inner cylinder & 0.42\,mm slit at the base of the catalytic wall & both, side by side \\
+Inlet & manifold above the inner cylinder & developed annular flow on the top face & as ours \\
+Mean speed & 500\,rpm & 300\,rpm & 500\,rpm \\
+Start, length & from rest, 320\,s & warmed, 130\,s & from rest, 320\,s \\
+Averaging & not stated & last residence time & whole run, last 130\,s, last 30\,s \\
+Numerics & finite elements with added streamline diffusion & finite volume, bounded second-order, none added & as ours \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Tall reactor, side outlet, 500\,rpm mean, 300\,s from rest. Conversion
+averaged over the whole run / over the last 130\,s.}
+\label{tab:lg_sc}
+\small
+\begin{tabular}{lcc}
+\toprule
+Schedule & $\Sc = 1075$ & $\Sc \approx 10^4$ \\
+\midrule
+Constant 500\,rpm & 0.767 / 0.827 & 0.322 / 0.363 \\
+$D=0.8$, $T=5$\,s (their local minimum) & 0.789 / 0.878 & 0.368 / 0.456 \\
+$D=0.2$, $T=30$\,s (their optimum) & 0.677 / 0.757 & 0.239 / 0.294 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Their conditions, our solver (Campaign 4).} We rebuilt the tall reactor
+with an outlet toward the axis under the inner cylinder, at
+$\mathcal{D}=10^{-9}$\,m$^2$/s, and run it for 320\,s from rest as they did. Three
+items cannot be recovered from the paper: the manifold dimensions (we use a
+channel one gap width high with the outlet at half the inner radius
+\needcheck{ask the authors for the manifold dimensions and the averaging window}),
+the amount of added streamline diffusion, which the authors describe as crucial,
+and the averaging window. The campaign runs constant rotation at 300, 500, and
+800\,rpm (they report 0.26, 0.42, 0.64), their optimum (0.572), their worst region
+(80\% duty, 5\,s; about 0.33), and our 4.5\,s/0.5\,s schedule, and repeats the
+three schedules at 500\,rpm on our side-outlet slit so that the outlet is the only
+difference \needexp{Campaign 4}.
+
+\paragraph{The procedure tested in their context (Campaign 5).} The procedure of
+Box~1 was developed on our side-outlet model. Its test is a second context: the
+replica of their reactor, at their Schmidt number and mean speed, with the
+objective they used (the highest conversion at a mean of 500\,rpm) and the peak
+speed capped at their 2500\,rpm. We do not expect the schedule found on our
+simplified model to be optimal there. As Box~1 prescribes, the search runs on a
+shortened replica (38.1\,mm) and the result is confirmed at full height. The
+campaign has two parts.
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+\item \textbf{The procedure as written} (about 45 runs): steps 1--6 of Box~1,
+including its two stopping decisions.
+\item \textbf{An audit} (about 73 runs): a search over bursts of 1--8\,s and
+stops of 0.1--26\,s that ignores the mechanism, together with their optimum, their
+worst region, and our 4.5\,s/0.5\,s schedule. Its best is the reference against
+which the procedure is marked.
+\end{itemize}
+The comparison gives four results: whether the procedure's winner matches the
+audit's best within noise; how many runs each needed; whether the winner beats
+their reported optimum; and where our earlier schedule sits. Every run also
+records whether the cell-count screen would have abandoned it. The winner, their
+optimum, their worst region, our schedule, and constant rotation are then scored
+on both the shortened and the full-height replica, which tests the ranking
+between the two heights in this context as well (Section~\ref{sec:transfer}).
+\needexp{Campaign 5} One caveat: their optimum has a 30\,s period, longer than the
+shortened replica's 26\,s residence time, so the shortened model may misjudge it;
+the full-height runs decide. No search is run at full height, so the claim
+available is ``the best schedule found, with the cheap model's ranking confirmed'',
+not ``the optimum of the full reactor''.
+
+Their data and ours already agree on the main point an operator needs: modulated
+rotation beats constant rotation at the same mean speed.
+
+% ===========================================================================
+\section{Verification}
+\label{sec:verification}
+
+\paragraph{Grid and time step.} We repeated short-reactor runs on a self-similar
+family of meshes (1\,664, 3\,330, and 6\,604 cells; wall cells of 35, 25, and
+18\,\textmu m) and at two Courant numbers. Wall-budget conversion under constant
+rotation was 0.320, 0.323, and 0.331, so the interior solution is converged to
+about 0.01. The gain of the optimum over constant rotation was $+0.049$, $+0.050$,
+and $+0.064$ across meshes and time steps, and the L\'opez-Guajardo schedule lost
+to constant 500\,rpm on every mesh ($-0.085$ to $-0.126$). In the mechanism study
+all three meshes give four cells under steady rotation, six after 0.2--0.3\,s
+stops, and eight after 0.5--0.6\,s stops, with gains of $+0.054$, $+0.039$, and
+$+0.056$. The edges of the cell-count windows move by 0.1--0.3\,s between meshes,
+so we give the best stop only as ``about 0.5\,s''. The reactant mass balance closes
+to 0.3\%. \needana{formal grid convergence index~\cite{celik2008procedure} with
+wall-budget conversion}
+
+\paragraph{Outlet artifact.} At Courant number 1.8, a spurious axial jet forms in
+the single cell row of the side outlet, raising outlet conversion by about 0.04
+under constant rotation and 0.025 for the optimum, without changing any ranking.
+Halving the time step removes it. The BO and reinforcement-learning comparison
+(Table~\ref{tab:cost}) used the same numerics throughout, so it is internally
+consistent; the frontier campaigns use the smaller step.
+
+\paragraph{High Schmidt number.} At $\Sc\approx10^4$ the concentration layer during
+fast bursts is thinner than one cell at this mesh density, which is also the
+density used by L\'opez-Guajardo et al. Conversion at that Schmidt number is
+therefore not mesh-converged in either study, and results there are comparisons
+between models rather than predictions. Their model also adds streamline
+diffusion, which thickens the layer numerically; ours adds none, so absolute
+conversions at this Schmidt number need not agree even with identical geometry.
+
+% ===========================================================================
+\section{A practitioner's guide}
+\label{sec:guide}
+
+Table~\ref{tab:rules} collects what the results imply for running a
+catalytic-wall Taylor--Couette reactor, and Box~1 gives a procedure for finding
+the best schedule for a specific reactor. Most of the cost of this study went into
+discovering the schedule family and its mechanism; a practitioner can start from
+them.
+
+\begin{table}[t]
+\centering
+\caption{Rules of thumb for rotation schedules in catalytic-wall Taylor--Couette
+reactors with transport-limited reactions.}
+\label{tab:rules}
+\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{4.3cm}}
+\toprule
+Choice & Rule & Basis \\
+\midrule
+Use modulation? & Yes, when bursts reach well above vortex onset (above about $2\Rey_c$) and the reaction is transport-limited. & Frontier (Sec.~\ref{sec:frontier}); limits (Sec.~\ref{sec:limits}, Table~\ref{tab:finite_rate}) \needexp{Campaign 1} \\
+Stop level & A full stop, or below about half the onset speed. & Stop-level runs: 30\,rpm works, 60\,rpm loses part, 100\,rpm loses all \\
+Stop length & Order of the viscous decay time of the gap, $d^2/\pi^2\nu$; 0.5\,s here ($\approx1.3$--1.7 decay times). Scan 0.2--2\,s on your reactor; the window edges are sensitive. & BO ridge; cell-count windows; mesh study \\
+Period & Well below the time the extra cells take to merge (10--17\,s here); about 5\,s here. & Hold and kick runs \\
+Duty & High, 0.8--0.95; follows from the stop and period. & BO surface \\
+Burst speed & Set by the budget: for a mean $\bar\omega$, about $\bar\omega/D$, so peak speed rises only 10--25\% over constant rotation at the same mean. & Frontier \\
+Avoid & Long idles with short fast bursts: worse than constant, and the highest peak speed. & BO surface; Table~\ref{tab:lg_sc} \\
+Drive & Stop and restart in a small fraction of the stop length ($\lesssim0.05$--0.1\,s here). & Model assumption \needcheck{check with real drive data} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering
+\fbox{\begin{minipage}{0.95\linewidth}
+\small
+\textbf{Box 1. How to find the best rotation schedule for a reactor.}
+
+\textbf{What you need before you start.} (i) A cheap model of the reactor: here, a
+simulation of a shortened reactor that resolves the layer next to the catalytic
+wall. (ii) The full reactor, as a model or as hardware, for one final check.
+(iii) The mean rotation speed you are allowed. (iv) The highest speed the drive
+may reach.
+
+\textbf{Two terms.} A \emph{run} starts from steady rotation at the allowed mean
+speed, lasts five residence times, and is scored by the conversion over the last
+residence time. The \emph{viscous time} $t_\nu = d^2/\pi^2\nu$ is how long the
+fluid in the gap takes to slow down once the rotor stops (0.38\,s here). Every
+schedule below has the same mean speed: the rotor spins faster during bursts to
+make up for the stops.
+
+\begin{enumerate}[leftmargin=*,itemsep=4pt]
+\item \textbf{Measure what constant rotation gives (3 runs).} Run constant
+rotation at the allowed mean speed three times, changing the speed by 0.5\,rpm
+between runs. Record the conversion $X_0$, which is the number to beat; the
+number of Taylor vortices in the reactor; and how much the three conversions
+differ, $\sigma$, which is the noise.
+
+\item \textbf{Check that a stop creates extra vortices (1 run).} Rotate steadily,
+stop the rotor once for $1.5\,t_\nu$, then rotate steadily again. Count the
+vortices after the restart, and time how long the extra ones take to merge back,
+$t_m$. If the restart adds no vortices, try once more with a stop of $3\,t_\nu$.
+If it still adds none, pulsing will not help this reactor: use constant rotation
+and stop here.
+
+\item \textbf{Find roughly how long the stop should be (6 runs).} Run six
+schedules that repeat a burst of length $t_m/3$ followed by a full stop, with
+stops of 0.5, 1, 1.5, 2, 3, and 5\,$t_\nu$. Call the stop length with the highest
+conversion $s^\ast$. If none of the six beats $X_0$ by more than $3\sigma$, use
+constant rotation and stop here.
+
+\item \textbf{Set the range of schedules to search.} Allow stop lengths from
+$s^\ast/2$ to $2s^\ast$ and burst lengths from $t_m/10$ to $t_m/2$. Remove every
+schedule whose burst speed is above what the drive may reach.
+
+\item \textbf{Search that range for the best schedule (up to 28 runs).} Start
+with eight schedules spread evenly over the range. After that, let Bayesian
+optimization choose each new schedule: it fits a smooth surface to the
+conversions measured so far and picks the schedule most likely to beat the
+current best. End any run early if, after three cycles, it has no more vortices
+than constant rotation (Section~\ref{sec:screening}). Stop searching when the
+improvement the optimizer expects from one more run is smaller than the noise
+$\sigma$, or after 20 optimizer-chosen runs.
+
+\item \textbf{Repeat the best three to make sure the winner is real (6 runs).}
+Run each of the three best schedules two more times. The winner is the schedule
+with the highest average conversion; report its gain over $X_0$ with the spread
+of its three runs.
+
+\item \textbf{Check the winner on the full reactor (3 runs).} On the full
+reactor, run the winner, constant rotation, and the best schedule from step~3.
+The result is the schedule to use, how much conversion it adds, and how much
+power it draws.
+\end{enumerate}
+In total: at most 44 runs on the cheap model and 3 on the full reactor.
+\needexp{Campaign 5}
+\needana{replay steps 3--5 on the 220 existing runs and count runs to reach the
+optimum within noise}
+\end{minipage}}
+\end{figure}
+
+\paragraph{Beyond the procedure.} The same loop can tune the schedule directly
+on a plant, scoring measured outlet conversion over a residence time; started
+near the simulated optimum, a two-parameter search needs tens of runs. Use
+reinforcement learning instead when the schedule family is unknown (a different
+reactor type, objective, or constraint), or when feed, temperature, or catalyst
+activity change during operation and the schedule must adapt.
+
+% ===========================================================================
+\section{Discussion}
+\label{sec:discussion}
+
+\paragraph{What changes for an operator.} The usual way to raise conversion in a
+transport-limited Taylor--Couette reactor is to spin faster, accepting more
+shear, wear, and power. The frontier shows a better option at every budget we
+tested above twice vortex onset: keep the mean speed, and stop briefly every few
+seconds. The change is in control software only.
+
+\paragraph{Relation to L\'opez-Guajardo et al.} Our results agree with their
+central claim that modulated rotation beats constant rotation at the same mean
+speed. They disagree about which modulation is best. Height, Schmidt number, and
+the averaging window are ruled out; outlet placement, added numerical diffusion,
+and wall-layer resolution remain, and Campaigns 4 and 5 test the first directly. In our model the mechanism suggests why
+their schedule loses: the extra cells raise the wall reaction only during bursts,
+the wall reacts less while stopped, and their schedule is stopped 80\% of the
+time. Their 2500\,rpm bursts also lie far above the speeds studied here
+($\Rey/\Rey_c\approx40$), where the axisymmetric model is least reliable.
+
+\paragraph{When reinforcement learning is worth it.} In steady operation the
+optimum is a fixed periodic schedule with two parameters, and BO finds it with
+fewer simulations and more precision. Reinforcement learning reached the same
+answer from signals available on a plant, and its preference for fixed schedules,
+when free to adapt, is itself evidence that feedback adds nothing in steady
+operation. Its advantage should appear when operating conditions change: feed-rate
+changes, temperature-driven viscosity drift, catalyst deactivation, or a power or
+production target that varies over the day. The frontier and the mechanism
+reported here provide the per-condition optima such a study would need as its
+baseline. In our data the best stop length moves with viscosity (0.2\,s at
+$0.7\nu$, 0.5\,s at $\nu$, 1.8\,s at $2\nu$), but using the nominal schedule at the
+other viscosities costs only 0.007--0.009 in conversion, so the value of
+adaptation must be measured before it is pursued.
+
+\paragraph{Limitations.}
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+\item \textbf{Axisymmetry.} At $\Rey/\Rey_c\approx5$ the real flow is likely wavy and
+three-dimensional~\cite{andereck1986flow}; cell-number selection and coarsening
+may differ in 3D. The mechanism is established for the axisymmetric model and is
+a hypothesis for real reactors.
+\item \textbf{Schmidt number.} Searches used $\Sc=1075$; physical fluids sit near
+$10^4$, where the relative gain appears larger but is not mesh-converged.
+\item \textbf{Reaction.} Searches used a perfect-sink wall. With a first-order wall
+reaction the gain persists down to $\Da\approx64$ and is gone at $\Da\approx6$
+(Table~\ref{tab:finite_rate}); only 300\,rpm mean and three rates were tested.
+\item \textbf{Fixed feed.} Throughput and inlet concentration were not varied.
+\item \textbf{Outlet.} The side outlet is an axisymmetric ring slit; a real reactor
+may have discrete ports \needcheck{physical reactor's outlet geometry}.
+\item \textbf{Drive.} Stops and restarts take 0.05\,s; wear from a stop every 5\,s is
+not assessed.
+\end{itemize}
+
+\paragraph{Future work.} Three extensions follow directly. (i) A
+three-dimensional check of cell selection after restarts at $\Rey/\Rey_c\approx5$,
+where the flow is wavy. (ii) A comparison of the four-, six-, and eight-cell
+wavenumbers with the Eckhaus-stable band, to explain the coarsening time.
+(iii) Operation under changing conditions (feed, temperature, catalyst activity,
+or a time-varying power budget), where a feedback policy trained by reinforcement
+learning should beat any fixed schedule; the frontier reported here is the
+baseline such a study needs.
+
+% ===========================================================================
+\section{Conclusions}
+
+For a catalytic-wall Taylor--Couette reactor with a transport-limited reaction,
+the best way to turn the inner cylinder under a speed or power limit is not
+constant rotation but a schedule with brief full stops: about half a second every
+few seconds. Above twice vortex onset this beat constant rotation at every budget
+we tested; on a reactor of aspect ratio 30 it raised conversion from 0.79 to 0.91
+at equal power and beat constant rotation at 500\,rpm while using 39\% less power
+and a third less peak speed. The stops work because each restart puts the flow
+into a state with more Taylor cells, which carry more reactant to the catalyst,
+and they must repeat because steady rotation merges the extra cells back within
+seconds. Bayesian optimization finds the best schedule efficiently once the
+family is known; reinforcement learning reached the same answer independently and
+is the tool to use when the family is unknown or conditions change. Rules of thumb
+(Table~\ref{tab:rules}) and a protocol (Box~1) let practitioners apply this to
+their own reactors, with only a change to the control software.
+
+\section*{Data and code availability}
+\needcheck{repository link; environment code, BO runs, trained policies, case files}
+
+\section*{Acknowledgments}
+This work was supported by Dr.\ Min Wang's research funding. Computations used the
+Carya cluster at the University of Houston. \needcheck{grant numbers}
+
+\bibliographystyle{unsrt}
+\bibliography{references}
+
+\end{document}
